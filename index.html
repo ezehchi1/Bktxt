@@ -8,7 +8,7 @@
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: #0b1120; color: #e2e8f0; padding-bottom: 24px; }
+    body { margin: 0; background: #0b1120; color: #e2e8f0; padding-bottom: 28px; }
     header {
       display: flex; justify-content: space-between; align-items: center;
       padding: 10px 12px; background: #111827; border-bottom: 1px solid #1f2937;
@@ -177,12 +177,19 @@
       </div>
       <div class="row">
         <div class="col">
-          <label>Start Date</label>
+          <label>Start Date (Required)</label>
           <input type="date" id="start-date" />
         </div>
+        <div class="col">
+          <label>End Date (Optional)</label>
+          <input type="date" id="end-date" />
+        </div>
       </div>
-      <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
-      <div class="small">Once downloaded, candles are saved offline on your phone so you can replay with data turned off.</div>
+      <div class="row">
+        <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
+        <button class="btn btn-slate" style="width:auto;padding:10px 12px;" onclick="clearEndDate()">Clear End</button>
+      </div>
+      <div class="small">Leave End Date blank to auto-pick a safe window for your timeframe. Cached candles stay available offline.</div>
     </div>
 
     <div class="card">
@@ -243,6 +250,7 @@
     let customHLine = null;
     let vLineOn = false;
     let lineRefs = {};
+    let lastApiCallAt = 0;
 
     function setStatus(msg) { document.getElementById('status').textContent = msg; }
     function showTab(id) {
@@ -250,6 +258,11 @@
         document.getElementById('p-' + t).classList.toggle('hidden', t !== id);
         document.getElementById('t-' + t).classList.toggle('active', t === id);
       });
+    }
+    function clearEndDate() {
+      document.getElementById('end-date').value = '';
+      saveState();
+      setStatus('End Date cleared. Auto window will be used on next download.');
     }
 
     function saveState() {
@@ -259,6 +272,7 @@
         pair: document.getElementById('pair').value,
         tf: document.getElementById('tf').value,
         startDate: document.getElementById('start-date').value,
+        endDate: document.getElementById('end-date').value,
         customBal: document.getElementById('custom-bal').value
       }));
     }
@@ -275,11 +289,12 @@
           if (s.pair) document.getElementById('pair').value = s.pair;
           if (s.tf) document.getElementById('tf').value = s.tf;
           if (s.startDate) document.getElementById('start-date').value = s.startDate;
+          if (s.endDate) document.getElementById('end-date').value = s.endDate;
           if (s.customBal) document.getElementById('custom-bal').value = s.customBal;
         } catch {}
       }
       if (!document.getElementById('start-date').value) {
-        const d = new Date(Date.now() - 30 * 86400000);
+        const d = new Date(Date.now() - 14 * 86400000);
         document.getElementById('start-date').value = d.toISOString().slice(0, 10);
       }
       const cached = localStorage.getItem('fxbt_candles');
@@ -287,7 +302,8 @@
         try {
           const cObj = JSON.parse(cached);
           allCandles = cObj.data || [];
-          document.getElementById('pair-badge').textContent = `${cObj.pair} • ${cObj.tf} (Offline Ready)`;
+          const rangeLabel = cObj.from && cObj.to ? ` (${cObj.from} → ${cObj.to})` : '';
+          document.getElementById('pair-badge').textContent = `${cObj.pair} • ${cObj.tf}${rangeLabel} • Offline Ready`;
           cursor = Math.min(60, allCandles.length);
           renderChart();
         } catch {}
@@ -300,47 +316,78 @@
       const pair = document.getElementById('pair').value;
       const tf = document.getElementById('tf').value;
       const start = document.getElementById('start-date').value;
+      const endInput = document.getElementById('end-date').value;
+
       if (!key) { setStatus('Please paste your free FCS API key first.'); return; }
       if (!start) { setStatus('Please choose a start date.'); return; }
+
+      const now = Date.now();
+      const waitMs = 22000 - (now - lastApiCallAt);
+      if (waitMs > 0) {
+        setStatus(`Wait ${Math.ceil(waitMs / 1000)}s before retrying (FCS free rate limit).`);
+        return;
+      }
+
+      const startMs = Date.parse(start + 'T00:00:00Z');
+      if (isNaN(startMs)) { setStatus('Invalid start date.'); return; }
+
+      let toDate;
+      if (endInput) {
+        const endMs = Date.parse(endInput + 'T23:59:59Z');
+        if (isNaN(endMs)) { setStatus('Invalid end date.'); return; }
+        if (endMs < startMs) { setStatus('End date must be on or after Start date.'); return; }
+        toDate = endInput;
+      } else {
+        const spanDays = tf === '5m' ? 7 : tf === '15m' ? 14 : tf === '1h' ? 45 : 120;
+        const autoEndMs = Math.min(Date.now(), startMs + spanDays * 86400000);
+        toDate = new Date(Math.max(startMs + 86400000, autoEndMs)).toISOString().slice(0, 10);
+      }
+
+      lastApiCallAt = now;
       saveState();
-      setStatus(`Downloading ${pair} (${tf}) from ${start}...`);
-      const sym = pair.replace('/', '');
-      const url = `https://api-v4.fcsapi.com/forex/history?symbol=${encodeURIComponent(pair)}&period=${encodeURIComponent(tf)}&from=${encodeURIComponent(start)}&access_key=${encodeURIComponent(key)}`;
+      setStatus(`Downloading ${pair} (${tf}) from ${start} to ${toDate}...`);
+
+      const url =
+        `https://api-v4.fcsapi.com/forex/history` +
+        `?symbol=${encodeURIComponent(pair)}` +
+        `&period=${encodeURIComponent(tf)}` +
+        `&from=${encodeURIComponent(start)}` +
+        `&to=${encodeURIComponent(toDate)}` +
+        `&access_key=${encodeURIComponent(key)}`;
+
       try {
         const res = await fetch(url);
         const json = await res.json();
         const rows = json.response || json.data || [];
-        let parsed = [];
-        if (Array.isArray(rows)) {
-          parsed = rows.map(r => ({
-            time: Math.floor(Number(r.t || r.tm || Date.parse(r.time || r.date) / 1000)),
+        const rawList = Array.isArray(rows) ? rows : (rows && typeof rows === 'object' ? Object.values(rows) : []);
+
+        const parsed = rawList
+          .map(r => ({
+            time: Math.floor(Number(r.t ?? r.tm ?? Date.parse(r.time || r.date) / 1000)),
             open: Number(r.o ?? r.open),
             high: Number(r.h ?? r.high),
             low: Number(r.l ?? r.low),
             close: Number(r.c ?? r.close)
-          })).filter(c => !isNaN(c.time) && !isNaN(c.open) && !isNaN(c.close));
-        } else if (typeof rows === 'object') {
-          parsed = Object.values(rows).map(r => ({
-            time: Math.floor(Number(r.t || Date.parse(r.tm || r.date) / 1000)),
-            open: Number(r.o ?? r.open),
-            high: Number(r.h ?? r.high),
-            low: Number(r.l ?? r.low),
-            close: Number(r.c ?? r.close)
-          })).filter(c => !isNaN(c.time) && !isNaN(c.open) && !isNaN(c.close));
-        }
+          }))
+          .filter(c => !isNaN(c.time) && !isNaN(c.open) && !isNaN(c.high) && !isNaN(c.low) && !isNaN(c.close));
+
         parsed.sort((a, b) => a.time - b.time);
+
         if (!parsed.length) {
-          setStatus(json.msg || 'No candles returned. Check your API key or date range.');
+          setStatus(json.msg || 'No candles returned. Try adjusting Start/End Date or timeframe.');
           return;
         }
+
         allCandles = parsed;
         cursor = Math.min(60, allCandles.length);
-        localStorage.setItem('fxbt_candles', JSON.stringify({ pair, tf, data: allCandles }));
-        document.getElementById('pair-badge').textContent = `${pair} • ${tf} (${allCandles.length} candles cached)`;
+        localStorage.setItem('fxbt_candles', JSON.stringify({
+          pair, tf, from: start, to: toDate, data: allCandles
+        }));
+        document.getElementById('pair-badge').textContent = `${pair} • ${tf} (${start} → ${toDate})`;
         renderChart();
-        setStatus(`Cached ${allCandles.length} candles! You can now replay offline.`);
+        setStatus(`Cached ${allCandles.length} candles (${start} to ${toDate}). Safe to replay offline.`);
       } catch (e) {
-        setStatus('Network error fetching data. Check internet or API key.');
+        setStatus('Network or CORS error fetching data. Check connection or API key.');
       }
     }
 
@@ -379,7 +426,6 @@
       cursor++;
       series.update(c);
 
-      // Check SL / TP hits
       const remaining = [];
       for (const p of positions) {
         let hitPrice = null;
