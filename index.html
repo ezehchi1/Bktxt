@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b1120" />
-  <title>FX Backtest Studio</title>
+  <title>FX Backtest Studio (Binance Edition)</title>
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
@@ -80,7 +80,7 @@
   <div id="chart-wrap">
     <div id="vline-overlay"></div>
   </div>
-  <div id="status">Ready. Open Setup tab to enter your free FCS API key and load a chart.</div>
+  <div id="status">Ready. Open Setup tab to download Binance historical candles (no API key required).</div>
 
   <div class="tabs">
     <button id="t-trade" class="active" onclick="showTab('trade')">Trade</button>
@@ -103,8 +103,8 @@
         </select>
       </div>
       <div class="col">
-        <label>Lot Size</label>
-        <input type="number" id="lots" value="0.01" step="0.01" min="0.01" />
+        <label>Units / Qty</label>
+        <input type="number" id="qty" value="1" step="0.01" min="0.001" />
       </div>
       <div class="col">
         <label>Leverage</label>
@@ -121,11 +121,11 @@
     <div class="row">
       <div class="col">
         <label>Stop Loss (Price, optional)</label>
-        <input type="number" id="sl-input" step="0.0001" placeholder="e.g. 1.0800" />
+        <input type="number" id="sl-input" step="0.0001" placeholder="Optional SL price" />
       </div>
       <div class="col">
         <label>Take Profit (Price, optional)</label>
-        <input type="number" id="tp-input" step="0.0001" placeholder="e.g. 1.0900" />
+        <input type="number" id="tp-input" step="0.0001" placeholder="Optional TP price" />
       </div>
     </div>
 
@@ -148,20 +148,17 @@
   <!-- SETUP PANEL -->
   <div id="p-setup" class="panel hidden">
     <div class="card">
-      <label>Free FCS API Key (saved locally on your phone)</label>
-      <input type="text" id="api-key" placeholder="Paste your FCS API key here" />
-      <div class="row" style="margin-top:8px;">
+      <div class="row">
         <div class="col">
-          <label>Forex Pair</label>
+          <label>Pair (Binance Public Spot)</label>
           <select id="pair">
-            <option>EUR/USD</option>
-            <option>GBP/USD</option>
-            <option>USD/JPY</option>
-            <option>GBP/JPY</option>
-            <option>AUD/USD</option>
-            <option>USD/CAD</option>
-            <option>USD/CHF</option>
-            <option>XAU/USD</option>
+            <option value="ETHUSDT">ETH/USD (ETHUSDT)</option>
+            <option value="XRPUSDT">XRP/USD (XRPUSDT)</option>
+            <option value="BTCUSDT">BTC/USD (BTCUSDT)</option>
+            <option value="SOLUSDT">SOL/USD (SOLUSDT)</option>
+            <option value="BNBUSDT">BNB/USD (BNBUSDT)</option>
+            <option value="EURUSDT">EUR/USD Proxy (EURUSDT)</option>
+            <option value="PAXGUSDT">Gold Proxy (PAXGUSDT)</option>
           </select>
         </div>
         <div class="col">
@@ -189,7 +186,7 @@
         <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
         <button class="btn btn-slate" style="width:auto;padding:10px 12px;" onclick="clearEndDate()">Clear End</button>
       </div>
-      <div class="small">Leave End Date blank to auto-pick a safe window for your timeframe. Cached candles stay available offline.</div>
+      <div class="small">No API key needed. Downloads in batches of 1,000 candles (up to 5,000 cached for offline replay).</div>
     </div>
 
     <div class="card">
@@ -242,7 +239,7 @@
     window.addEventListener('resize', () => chart.applyOptions({ width: chartEl.clientWidth }));
 
     let allCandles = [];
-    let cursor = 50;
+    let cursor = 60;
     let timer = null;
     let balance = 100;
     let positions = [];
@@ -250,7 +247,6 @@
     let customHLine = null;
     let vLineOn = false;
     let lineRefs = {};
-    let lastApiCallAt = 0;
 
     function setStatus(msg) { document.getElementById('status').textContent = msg; }
     function showTab(id) {
@@ -262,13 +258,12 @@
     function clearEndDate() {
       document.getElementById('end-date').value = '';
       saveState();
-      setStatus('End Date cleared. Auto window will be used on next download.');
+      setStatus('End Date cleared. Will fetch up to latest available candles.');
     }
 
     function saveState() {
-      localStorage.setItem('fxbt_state', JSON.stringify({
+      localStorage.setItem('fxbt_bn_state', JSON.stringify({
         balance, positions, history,
-        apiKey: document.getElementById('api-key').value.trim(),
         pair: document.getElementById('pair').value,
         tf: document.getElementById('tf').value,
         startDate: document.getElementById('start-date').value,
@@ -278,14 +273,13 @@
     }
 
     function loadState() {
-      const raw = localStorage.getItem('fxbt_state');
+      const raw = localStorage.getItem('fxbt_bn_state');
       if (raw) {
         try {
           const s = JSON.parse(raw);
           balance = s.balance ?? 100;
           positions = s.positions || [];
           history = s.history || [];
-          if (s.apiKey) document.getElementById('api-key').value = s.apiKey;
           if (s.pair) document.getElementById('pair').value = s.pair;
           if (s.tf) document.getElementById('tf').value = s.tf;
           if (s.startDate) document.getElementById('start-date').value = s.startDate;
@@ -297,7 +291,7 @@
         const d = new Date(Date.now() - 14 * 86400000);
         document.getElementById('start-date').value = d.toISOString().slice(0, 10);
       }
-      const cached = localStorage.getItem('fxbt_candles');
+      const cached = localStorage.getItem('fxbt_bn_candles');
       if (cached) {
         try {
           const cObj = JSON.parse(cached);
@@ -312,82 +306,85 @@
     }
 
     async function fetchChartData() {
-      const key = document.getElementById('api-key').value.trim();
       const pair = document.getElementById('pair').value;
       const tf = document.getElementById('tf').value;
       const start = document.getElementById('start-date').value;
       const endInput = document.getElementById('end-date').value;
 
-      if (!key) { setStatus('Please paste your free FCS API key first.'); return; }
       if (!start) { setStatus('Please choose a start date.'); return; }
-
-      const now = Date.now();
-      const waitMs = 22000 - (now - lastApiCallAt);
-      if (waitMs > 0) {
-        setStatus(`Wait ${Math.ceil(waitMs / 1000)}s before retrying (FCS free rate limit).`);
-        return;
-      }
-
       const startMs = Date.parse(start + 'T00:00:00Z');
       if (isNaN(startMs)) { setStatus('Invalid start date.'); return; }
 
-      let toDate;
-      if (endInput) {
-        const endMs = Date.parse(endInput + 'T23:59:59Z');
-        if (isNaN(endMs)) { setStatus('Invalid end date.'); return; }
-        if (endMs < startMs) { setStatus('End date must be on or after Start date.'); return; }
-        toDate = endInput;
-      } else {
-        const spanDays = tf === '5m' ? 7 : tf === '15m' ? 14 : tf === '1h' ? 45 : 120;
-        const autoEndMs = Math.min(Date.now(), startMs + spanDays * 86400000);
-        toDate = new Date(Math.max(startMs + 86400000, autoEndMs)).toISOString().slice(0, 10);
+      const endMs = endInput ? Date.parse(endInput + 'T23:59:59Z') : Date.now();
+      if (isNaN(endMs) || endMs < startMs) {
+        setStatus('End date must be on or after Start date.');
+        return;
       }
 
-      lastApiCallAt = now;
       saveState();
-      setStatus(`Downloading ${pair} (${tf}) from ${start} to ${toDate}...`);
+      setStatus(`Downloading ${pair} (${tf}) from Binance...`);
 
-      const url =
-        `https://api-v4.fcsapi.com/forex/history` +
-        `?symbol=${encodeURIComponent(pair)}` +
-        `&period=${encodeURIComponent(tf)}` +
-        `&from=${encodeURIComponent(start)}` +
-        `&to=${encodeURIComponent(toDate)}` +
-        `&access_key=${encodeURIComponent(key)}`;
+      const MAX_CANDLES = 5000;
+      let nextStart = startMs;
+      const collected = [];
 
       try {
-        const res = await fetch(url);
-        const json = await res.json();
-        const rows = json.response || json.data || [];
-        const rawList = Array.isArray(rows) ? rows : (rows && typeof rows === 'object' ? Object.values(rows) : []);
+        while (nextStart < endMs && collected.length < MAX_CANDLES) {
+          const url =
+            `https://api.binance.com/api/v3/klines` +
+            `?symbol=${encodeURIComponent(pair)}` +
+            `&interval=${encodeURIComponent(tf)}` +
+            `&startTime=${nextStart}` +
+            `&endTime=${endMs}` +
+            `&limit=1000`;
 
-        const parsed = rawList
-          .map(r => ({
-            time: Math.floor(Number(r.t ?? r.tm ?? Date.parse(r.time || r.date) / 1000)),
-            open: Number(r.o ?? r.open),
-            high: Number(r.h ?? r.high),
-            low: Number(r.l ?? r.low),
-            close: Number(r.c ?? r.close)
-          }))
-          .filter(c => !isNaN(c.time) && !isNaN(c.open) && !isNaN(c.high) && !isNaN(c.low) && !isNaN(c.close));
+          const res = await fetch(url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const rows = await res.json();
+          if (!Array.isArray(rows) || rows.length === 0) break;
 
-        parsed.sort((a, b) => a.time - b.time);
+          for (const r of rows) {
+            collected.push({
+              time: Math.floor(Number(r[0]) / 1000),
+              open: Number(r[1]),
+              high: Number(r[2]),
+              low: Number(r[3]),
+              close: Number(r[4])
+            });
+          }
+
+          const lastOpenTime = Number(rows[rows.length - 1][0]);
+          if (rows.length < 1000 || lastOpenTime >= endMs) break;
+          nextStart = lastOpenTime + 1;
+          setStatus(`Downloaded ${collected.length} candles so far...`);
+        }
+
+        // Deduplicate by timestamp just in case
+        const seen = new Set();
+        const parsed = collected
+          .filter(c => {
+            if (seen.has(c.time)) return false;
+            seen.add(c.time);
+            return !isNaN(c.open) && !isNaN(c.close);
+          })
+          .sort((a, b) => a.time - b.time);
 
         if (!parsed.length) {
-          setStatus(json.msg || 'No candles returned. Try adjusting Start/End Date or timeframe.');
+          setStatus('No candles returned for this range. Try another pair or date.');
           return;
         }
 
         allCandles = parsed;
         cursor = Math.min(60, allCandles.length);
-        localStorage.setItem('fxbt_candles', JSON.stringify({
-          pair, tf, from: start, to: toDate, data: allCandles
+        const actualTo = endInput || new Date(parsed[parsed.length - 1].time * 1000).toISOString().slice(0, 10);
+        localStorage.setItem('fxbt_bn_candles', JSON.stringify({
+          pair, tf, from: start, to: actualTo, data: allCandles
         }));
-        document.getElementById('pair-badge').textContent = `${pair} • ${tf} (${start} → ${toDate})`;
+        document.getElementById('pair-badge').textContent = `${pair} • ${tf} (${allCandles.length} candles cached)`;
         renderChart();
-        setStatus(`Cached ${allCandles.length} candles (${start} to ${toDate}). Safe to replay offline.`);
+        setStatus(`Cached ${allCandles.length} candles (${start} to ${actualTo}). Safe to replay offline.`);
       } catch (e) {
-        setStatus('Network or CORS error fetching data. Check connection or API key.');
+        setStatus(`Error loading Binance data (${e.message}). Check internet connection.`);
       }
     }
 
@@ -397,7 +394,8 @@
       series.setData(slice);
       if (slice.length) {
         const last = slice[slice.length - 1];
-        document.getElementById('hline-price').placeholder = last.close.toFixed(4);
+        const dec = last.close < 10 ? 4 : 2;
+        document.getElementById('hline-price').placeholder = last.close.toFixed(dec);
       }
       redrawTradeLines();
       renderUI();
@@ -408,15 +406,13 @@
       return allCandles[Math.min(cursor - 1, allCandles.length - 1)].close;
     }
 
-    function pipValue(pair, lots) {
-      return pair.includes('JPY') ? 9.5 * lots : 10 * lots;
+    function fmtPrice(p) {
+      return p < 10 ? p.toFixed(4) : p.toFixed(2);
     }
 
     function calcPnL(pos, price) {
-      const pair = document.getElementById('pair').value;
-      const mult = pair.includes('JPY') ? 100 : (pair.includes('XAU') ? 10 : 10000);
-      const pips = pos.type === 'BUY' ? (price - pos.entry) * mult : (pos.entry - price) * mult;
-      return pips * pipValue(pair, pos.lots);
+      const diff = pos.type === 'BUY' ? (price - pos.entry) : (pos.entry - price);
+      return diff * pos.qty;
     }
 
     function stepCandle() {
@@ -500,17 +496,17 @@
     function openTrade(type) {
       const price = getCurrentPrice();
       if (!price) { setStatus('Load chart data first.'); return; }
-      const lots = Number(document.getElementById('lots').value) || 0.01;
+      const qty = Number(document.getElementById('qty').value) || 1;
       const slVal = Number(document.getElementById('sl-input').value) || null;
       const tpVal = Number(document.getElementById('tp-input').value) || null;
       positions.push({
-        id: Date.now(), type, entry: price, lots,
+        id: Date.now(), type, entry: price, qty,
         sl: slVal, tp: tpVal, lev: document.getElementById('leverage').value
       });
       redrawTradeLines();
       saveState();
       renderUI();
-      setStatus(`${type} ${lots} @ ${price.toFixed(4)}`);
+      setStatus(`${type} ${qty} @ ${fmtPrice(price)}`);
     }
 
     function closePositionObj(p, closePrice, reason = 'Manual') {
@@ -518,7 +514,7 @@
       balance += pnl;
       history.unshift({
         type: p.type, entry: p.entry, close: closePrice,
-        lots: p.lots, pnl, reason
+        qty: p.qty, pnl, reason
       });
       history = history.slice(0, 100);
       saveState();
@@ -595,7 +591,7 @@
         const pnl = calcPnL(p, price);
         return `<div class="card pos-card">
           <div>
-            <strong class="${p.type === 'BUY' ? 'green' : 'red'}">${p.type} ${p.lots}</strong> @ ${p.entry.toFixed(4)}
+            <strong class="${p.type === 'BUY' ? 'green' : 'red'}">${p.type} ${p.qty}</strong> @ ${fmtPrice(p.entry)}
             <div class="small">SL: ${p.sl || '-'} • TP: ${p.tp || '-'} • ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</div>
           </div>
           <button class="btn btn-slate" style="width:auto;padding:6px 10px;font-size:0.75rem;" onclick="closeById(${p.id})">Close</button>
@@ -609,8 +605,8 @@
         hl.innerHTML = history.map(h => `
           <div class="card pos-card">
             <div>
-              <strong>${h.type} ${h.lots}</strong> (${h.reason})
-              <div class="small">${h.entry.toFixed(4)} → ${h.close.toFixed(4)}</div>
+              <strong>${h.type} ${h.qty}</strong> (${h.reason})
+              <div class="small">${fmtPrice(h.entry)} → ${fmtPrice(h.close)}</div>
             </div>
             <strong class="${h.pnl >= 0 ? 'green' : 'red'}">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</strong>
           </div>
