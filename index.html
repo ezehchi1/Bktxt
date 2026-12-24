@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1120" />
+  <title>FX Backtest Studio</title>
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0b1120; color: #e2e8f0; padding-bottom: 24px; }
+    header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px 12px; background: #111827; border-bottom: 1px solid #1f2937;
+    }
+    .stats-bar {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+      padding: 8px 10px; background: #0f172a; border-bottom: 1px solid #1f2937; text-align: center;
+    }
+    .stat-label { font-size: 0.65rem; color: #94a3b8; }
+    .stat-val { font-size: 0.82rem; font-weight: 700; margin-top: 2px; }
+    .green { color: #22c55e; } .red { color: #ef4444; }
+    #chart-wrap { position: relative; width: 100%; height: 320px; background: #0b1120; }
+    #vline-overlay {
+      position: absolute; top: 0; bottom: 26px; width: 2px; background: rgba(250, 204, 21, 0.75);
+      pointer-events: none; display: none; z-index: 5;
+    }
+    .tabs { display: flex; gap: 6px; padding: 8px 10px; background: #111827; }
+    .tabs button {
+      flex: 1; padding: 8px 4px; border: none; border-radius: 8px; font-size: 0.8rem;
+      background: #1e293b; color: #94a3b8; font-weight: 600;
+    }
+    .tabs button.active { background: #2563eb; color: #fff; }
+    .panel { padding: 10px; }
+    .hidden { display: none; }
+    .row { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+    .col { flex: 1; }
+    label { display: block; font-size: 0.72rem; color: #94a3b8; margin-bottom: 3px; }
+    input, select {
+      width: 100%; padding: 8px; border-radius: 8px; border: 1px solid #334155;
+      background: #0f172a; color: #f8fafc; font-size: 0.85rem;
+    }
+    button.btn {
+      padding: 10px; border: none; border-radius: 8px; font-weight: 700;
+      font-size: 0.85rem; color: #fff; cursor: pointer; width: 100%;
+    }
+    .btn-blue { background: #2563eb; }
+    .btn-green { background: #16a34a; }
+    .btn-red { background: #dc2626; }
+    .btn-slate { background: #334155; }
+    .btn-amber { background: #d97706; }
+    .card {
+      background: #111827; border: 1px solid #1f2937; border-radius: 10px;
+      padding: 10px; margin-bottom: 8px; font-size: 0.8rem;
+    }
+    .pos-card { display: flex; justify-content: space-between; align-items: center; }
+    .small { font-size: 0.72rem; color: #94a3b8; margin-top: 4px; }
+    #status { font-size: 0.75rem; color: #38bdf8; padding: 4px 10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong style="font-size:0.95rem;">FX Backtest Studio</strong>
+      <div id="pair-badge" class="stat-label">No Data Loaded</div>
+    </div>
+    <div style="display:flex; gap:6px;">
+      <button class="btn btn-slate" style="width:auto;padding:6px 10px;font-size:0.75rem;" onclick="togglePlay()" id="play-btn">▶ Play</button>
+      <button class="btn btn-slate" style="width:auto;padding:6px 10px;font-size:0.75rem;" onclick="stepCandle()">⏭ +1</button>
+    </div>
+  </header>
+
+  <div class="stats-bar">
+    <div><div class="stat-label">Balance</div><div id="st-bal" class="stat-val">$100.00</div></div>
+    <div><div class="stat-label">Equity</div><div id="st-eq" class="stat-val">$100.00</div></div>
+    <div><div class="stat-label">Open PnL</div><div id="st-pnl" class="stat-val">$0.00</div></div>
+    <div><div class="stat-label">Win Rate</div><div id="st-wr" class="stat-val">0%</div></div>
+  </div>
+
+  <div id="chart-wrap">
+    <div id="vline-overlay"></div>
+  </div>
+  <div id="status">Ready. Open Setup tab to enter your free FCS API key and load a chart.</div>
+
+  <div class="tabs">
+    <button id="t-trade" class="active" onclick="showTab('trade')">Trade</button>
+    <button id="t-setup" onclick="showTab('setup')">Setup</button>
+    <button id="t-lines" onclick="showTab('lines')">Lines</button>
+    <button id="t-hist" onclick="showTab('hist')">History</button>
+  </div>
+
+  <!-- TRADE PANEL -->
+  <div id="p-trade" class="panel">
+    <div class="row">
+      <div class="col">
+        <label>Speed</label>
+        <select id="speed" onchange="updateSpeed()">
+          <option value="1200">0.5x</option>
+          <option value="600" selected>1x</option>
+          <option value="300">2x</option>
+          <option value="120">5x</option>
+          <option value="50">10x</option>
+        </select>
+      </div>
+      <div class="col">
+        <label>Lot Size</label>
+        <input type="number" id="lots" value="0.01" step="0.01" min="0.01" />
+      </div>
+      <div class="col">
+        <label>Leverage</label>
+        <select id="leverage">
+          <option value="50">1:50</option>
+          <option value="100" selected>1:100</option>
+          <option value="200">1:200</option>
+          <option value="500">1:500</option>
+          <option value="1000">1:1000</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="col">
+        <label>Stop Loss (Price, optional)</label>
+        <input type="number" id="sl-input" step="0.0001" placeholder="e.g. 1.0800" />
+      </div>
+      <div class="col">
+        <label>Take Profit (Price, optional)</label>
+        <input type="number" id="tp-input" step="0.0001" placeholder="e.g. 1.0900" />
+      </div>
+    </div>
+
+    <div class="row">
+      <button class="btn btn-green" onclick="openTrade('BUY')">BUY</button>
+      <button class="btn btn-red" onclick="openTrade('SELL')">SELL</button>
+    </div>
+
+    <div class="row" style="margin-top:6px;">
+      <div class="col">
+        <label>Jump to Date</label>
+        <input type="date" id="jump-date" />
+      </div>
+      <button class="btn btn-amber" style="width:auto;margin-top:16px;padding:8px 14px;" onclick="jumpToDate()">Jump</button>
+    </div>
+
+    <div id="positions-box" style="margin-top:8px;"></div>
+  </div>
+
+  <!-- SETUP PANEL -->
+  <div id="p-setup" class="panel hidden">
+    <div class="card">
+      <label>Free FCS API Key (saved locally on your phone)</label>
+      <input type="text" id="api-key" placeholder="Paste your FCS API key here" />
+      <div class="row" style="margin-top:8px;">
+        <div class="col">
+          <label>Forex Pair</label>
+          <select id="pair">
+            <option>EUR/USD</option>
+            <option>GBP/USD</option>
+            <option>USD/JPY</option>
+            <option>GBP/JPY</option>
+            <option>AUD/USD</option>
+            <option>USD/CAD</option>
+            <option>USD/CHF</option>
+            <option>XAU/USD</option>
+          </select>
+        </div>
+        <div class="col">
+          <label>Timeframe</label>
+          <select id="tf">
+            <option value="5m">5m</option>
+            <option value="15m">15m</option>
+            <option value="1h" selected>1h</option>
+            <option value="4h">4h</option>
+            <option value="1d">1d</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="col">
+          <label>Start Date</label>
+          <input type="date" id="start-date" />
+        </div>
+      </div>
+      <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
+      <div class="small">Once downloaded, candles are saved offline on your phone so you can replay with data turned off.</div>
+    </div>
+
+    <div class="card">
+      <label>Custom Starting Balance ($1 to $100,000)</label>
+      <div class="row">
+        <input type="number" id="custom-bal" min="1" max="100000" step="1" value="100" />
+        <button class="btn btn-green" style="width:auto;padding:8px 14px;" onclick="applyBalance()">Apply</button>
+      </div>
+      <button class="btn btn-slate" style="margin-top:6px;" onclick="resetSession()">Reset Open Trades & History</button>
+    </div>
+  </div>
+
+  <!-- LINES PANEL -->
+  <div id="p-lines" class="panel hidden">
+    <div class="card">
+      <label>Horizontal Price Line (adjust price & toggle)</label>
+      <div class="row">
+        <input type="number" id="hline-price" step="0.0001" placeholder="Enter price level" />
+        <button class="btn btn-blue" style="width:auto;padding:8px 12px;" onclick="setHorizontalLine()">Set</button>
+        <button class="btn btn-slate" style="width:auto;padding:8px 12px;" onclick="clearHorizontalLine()">Clear</button>
+      </div>
+    </div>
+    <div class="card">
+      <label>Vertical Line Position (% across chart)</label>
+      <div class="row">
+        <input type="range" id="vline-pos" min="0" max="100" value="50" oninput="updateVLine()" />
+        <button class="btn btn-slate" style="width:auto;padding:8px 12px;" onclick="toggleVLine()" id="vline-btn">Show</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HISTORY PANEL -->
+  <div id="p-hist" class="panel hidden">
+    <div id="history-list" class="small">No closed trades yet.</div>
+  </div>
+
+  <script>
+    const chartEl = document.getElementById('chart-wrap');
+    const chart = LightweightCharts.createChart(chartEl, {
+      layout: { background: { color: '#0b1120' }, textColor: '#cbd5e1' },
+      grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#334155' },
+      rightPriceScale: { borderColor: '#334155' },
+    });
+    const series = chart.addCandlestickSeries({
+      upColor: '#22c55e', downColor: '#ef4444',
+      borderVisible: false, wickUpColor: '#22c55e', wickDownColor: '#ef4444'
+    });
+    window.addEventListener('resize', () => chart.applyOptions({ width: chartEl.clientWidth }));
+
+    let allCandles = [];
+    let cursor = 50;
+    let timer = null;
+    let balance = 100;
+    let positions = [];
+    let history = [];
+    let customHLine = null;
+    let vLineOn = false;
+    let lineRefs = {};
+
+    function setStatus(msg) { document.getElementById('status').textContent = msg; }
+    function showTab(id) {
+      ['trade', 'setup', 'lines', 'hist'].forEach(t => {
+        document.getElementById('p-' + t).classList.toggle('hidden', t !== id);
+        document.getElementById('t-' + t).classList.toggle('active', t === id);
+      });
+    }
+
+    function saveState() {
+      localStorage.setItem('fxbt_state', JSON.stringify({
+        balance, positions, history,
+        apiKey: document.getElementById('api-key').value.trim(),
+        pair: document.getElementById('pair').value,
+        tf: document.getElementById('tf').value,
+        startDate: document.getElementById('start-date').value,
+        customBal: document.getElementById('custom-bal').value
+      }));
+    }
+
+    function loadState() {
+      const raw = localStorage.getItem('fxbt_state');
+      if (raw) {
+        try {
+          const s = JSON.parse(raw);
+          balance = s.balance ?? 100;
+          positions = s.positions || [];
+          history = s.history || [];
+          if (s.apiKey) document.getElementById('api-key').value = s.apiKey;
+          if (s.pair) document.getElementById('pair').value = s.pair;
+          if (s.tf) document.getElementById('tf').value = s.tf;
+          if (s.startDate) document.getElementById('start-date').value = s.startDate;
+          if (s.customBal) document.getElementById('custom-bal').value = s.customBal;
+        } catch {}
+      }
+      if (!document.getElementById('start-date').value) {
+        const d = new Date(Date.now() - 30 * 86400000);
+        document.getElementById('start-date').value = d.toISOString().slice(0, 10);
+      }
+      const cached = localStorage.getItem('fxbt_candles');
+      if (cached) {
+        try {
+          const cObj = JSON.parse(cached);
+          allCandles = cObj.data || [];
+          document.getElementById('pair-badge').textContent = `${cObj.pair} • ${cObj.tf} (Offline Ready)`;
+          cursor = Math.min(60, allCandles.length);
+          renderChart();
+        } catch {}
+      }
+      renderUI();
+    }
+
+    async function fetchChartData() {
+      const key = document.getElementById('api-key').value.trim();
+      const pair = document.getElementById('pair').value;
+      const tf = document.getElementById('tf').value;
+      const start = document.getElementById('start-date').value;
+      if (!key) { setStatus('Please paste your free FCS API key first.'); return; }
+      if (!start) { setStatus('Please choose a start date.'); return; }
+      saveState();
+      setStatus(`Downloading ${pair} (${tf}) from ${start}...`);
+      const sym = pair.replace('/', '');
+      const url = `https://api-v4.fcsapi.com/forex/history?symbol=${encodeURIComponent(pair)}&period=${encodeURIComponent(tf)}&from=${encodeURIComponent(start)}&access_key=${encodeURIComponent(key)}`;
+      try {
+        const res = await fetch(url);
+        const json = await res.json();
+        const rows = json.response || json.data || [];
+        let parsed = [];
+        if (Array.isArray(rows)) {
+          parsed = rows.map(r => ({
+            time: Math.floor(Number(r.t || r.tm || Date.parse(r.time || r.date) / 1000)),
+            open: Number(r.o ?? r.open),
+            high: Number(r.h ?? r.high),
+            low: Number(r.l ?? r.low),
+            close: Number(r.c ?? r.close)
+          })).filter(c => !isNaN(c.time) && !isNaN(c.open) && !isNaN(c.close));
+        } else if (typeof rows === 'object') {
+          parsed = Object.values(rows).map(r => ({
+            time: Math.floor(Number(r.t || Date.parse(r.tm || r.date) / 1000)),
+            open: Number(r.o ?? r.open),
+            high: Number(r.h ?? r.high),
+            low: Number(r.l ?? r.low),
+            close: Number(r.c ?? r.close)
+          })).filter(c => !isNaN(c.time) && !isNaN(c.open) && !isNaN(c.close));
+        }
+        parsed.sort((a, b) => a.time - b.time);
+        if (!parsed.length) {
+          setStatus(json.msg || 'No candles returned. Check your API key or date range.');
+          return;
+        }
+        allCandles = parsed;
+        cursor = Math.min(60, allCandles.length);
+        localStorage.setItem('fxbt_candles', JSON.stringify({ pair, tf, data: allCandles }));
+        document.getElementById('pair-badge').textContent = `${pair} • ${tf} (${allCandles.length} candles cached)`;
+        renderChart();
+        setStatus(`Cached ${allCandles.length} candles! You can now replay offline.`);
+      } catch (e) {
+        setStatus('Network error fetching data. Check internet or API key.');
+      }
+    }
+
+    function renderChart() {
+      if (!allCandles.length) return;
+      const slice = allCandles.slice(0, Math.max(1, cursor));
+      series.setData(slice);
+      if (slice.length) {
+        const last = slice[slice.length - 1];
+        document.getElementById('hline-price').placeholder = last.close.toFixed(4);
+      }
+      redrawTradeLines();
+      renderUI();
+    }
+
+    function getCurrentPrice() {
+      if (!allCandles.length || cursor <= 0) return 0;
+      return allCandles[Math.min(cursor - 1, allCandles.length - 1)].close;
+    }
+
+    function pipValue(pair, lots) {
+      return pair.includes('JPY') ? 9.5 * lots : 10 * lots;
+    }
+
+    function calcPnL(pos, price) {
+      const pair = document.getElementById('pair').value;
+      const mult = pair.includes('JPY') ? 100 : (pair.includes('XAU') ? 10 : 10000);
+      const pips = pos.type === 'BUY' ? (price - pos.entry) * mult : (pos.entry - price) * mult;
+      return pips * pipValue(pair, pos.lots);
+    }
+
+    function stepCandle() {
+      if (!allCandles.length) return;
+      if (cursor >= allCandles.length) { pause(); setStatus('Reached end of cached candles.'); return; }
+      const c = allCandles[cursor];
+      cursor++;
+      series.update(c);
+
+      // Check SL / TP hits
+      const remaining = [];
+      for (const p of positions) {
+        let hitPrice = null;
+        if (p.type === 'BUY') {
+          if (p.sl && c.low <= p.sl) hitPrice = p.sl;
+          else if (p.tp && c.high >= p.tp) hitPrice = p.tp;
+        } else {
+          if (p.sl && c.high >= p.sl) hitPrice = p.sl;
+          else if (p.tp && c.low <= p.tp) hitPrice = p.tp;
+        }
+        if (hitPrice !== null) {
+          closePositionObj(p, hitPrice, hitPrice === p.tp ? 'TP' : 'SL');
+        } else {
+          remaining.push(p);
+        }
+      }
+      positions = remaining;
+      redrawTradeLines();
+      renderUI();
+    }
+
+    function togglePlay() {
+      if (timer) pause();
+      else {
+        const ms = Number(document.getElementById('speed').value) || 600;
+        timer = setInterval(stepCandle, ms);
+        document.getElementById('play-btn').textContent = '⏸ Pause';
+      }
+    }
+    function pause() {
+      clearInterval(timer);
+      timer = null;
+      document.getElementById('play-btn').textContent = '▶ Play';
+    }
+    function updateSpeed() {
+      if (timer) { pause(); togglePlay(); }
+    }
+
+    function jumpToDate() {
+      const target = document.getElementById('jump-date').value;
+      if (!target || !allCandles.length) return;
+      const targetTs = Date.parse(target + 'T00:00:00Z') / 1000;
+      const idx = allCandles.findIndex(c => c.time >= targetTs);
+      if (idx === -1) { setStatus('Date not found in cached candles.'); return; }
+      cursor = Math.max(1, idx + 1);
+      renderChart();
+      setStatus(`Jumped to ${target}`);
+    }
+
+    function applyBalance() {
+      const val = Number(document.getElementById('custom-bal').value);
+      if (isNaN(val) || val < 1 || val > 100000) {
+        setStatus('Balance must be between $1 and $100,000.');
+        return;
+      }
+      balance = val;
+      saveState();
+      renderUI();
+      setStatus(`Starting balance set to $${balance.toFixed(2)}`);
+    }
+
+    function resetSession() {
+      pause();
+      positions = [];
+      history = [];
+      applyBalance();
+      redrawTradeLines();
+      saveState();
+      renderUI();
+    }
+
+    function openTrade(type) {
+      const price = getCurrentPrice();
+      if (!price) { setStatus('Load chart data first.'); return; }
+      const lots = Number(document.getElementById('lots').value) || 0.01;
+      const slVal = Number(document.getElementById('sl-input').value) || null;
+      const tpVal = Number(document.getElementById('tp-input').value) || null;
+      positions.push({
+        id: Date.now(), type, entry: price, lots,
+        sl: slVal, tp: tpVal, lev: document.getElementById('leverage').value
+      });
+      redrawTradeLines();
+      saveState();
+      renderUI();
+      setStatus(`${type} ${lots} @ ${price.toFixed(4)}`);
+    }
+
+    function closePositionObj(p, closePrice, reason = 'Manual') {
+      const pnl = calcPnL(p, closePrice);
+      balance += pnl;
+      history.unshift({
+        type: p.type, entry: p.entry, close: closePrice,
+        lots: p.lots, pnl, reason
+      });
+      history = history.slice(0, 100);
+      saveState();
+    }
+
+    function closeById(id) {
+      const p = positions.find(x => x.id === id);
+      if (!p) return;
+      closePositionObj(p, getCurrentPrice(), 'Manual');
+      positions = positions.filter(x => x.id !== id);
+      redrawTradeLines();
+      renderUI();
+    }
+
+    function redrawTradeLines() {
+      Object.values(lineRefs).forEach(arr => arr.forEach(l => series.removePriceLine(l)));
+      lineRefs = {};
+      for (const p of positions) {
+        const arr = [];
+        arr.push(series.createPriceLine({
+          price: p.entry, color: p.type === 'BUY' ? '#22c55e' : '#ef4444',
+          lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Solid, title: p.type
+        }));
+        if (p.sl) arr.push(series.createPriceLine({
+          price: p.sl, color: '#ef4444', lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed, title: 'SL'
+        }));
+        if (p.tp) arr.push(series.createPriceLine({
+          price: p.tp, color: '#22c55e', lineWidth: 1,
+          lineStyle: LightweightCharts.LineStyle.Dashed, title: 'TP'
+        }));
+        lineRefs[p.id] = arr;
+      }
+    }
+
+    function setHorizontalLine() {
+      const val = Number(document.getElementById('hline-price').value);
+      if (!val) return;
+      clearHorizontalLine();
+      customHLine = series.createPriceLine({
+        price: val, color: '#38bdf8', lineWidth: 2,
+        lineStyle: LightweightCharts.LineStyle.Dotted, title: 'H-Line'
+      });
+    }
+    function clearHorizontalLine() {
+      if (customHLine) { series.removePriceLine(customHLine); customHLine = null; }
+    }
+    function toggleVLine() {
+      vLineOn = !vLineOn;
+      document.getElementById('vline-overlay').style.display = vLineOn ? 'block' : 'none';
+      document.getElementById('vline-btn').textContent = vLineOn ? 'Hide' : 'Show';
+      updateVLine();
+    }
+    function updateVLine() {
+      document.getElementById('vline-overlay').style.left = document.getElementById('vline-pos').value + '%';
+    }
+
+    function renderUI() {
+      const price = getCurrentPrice();
+      const openPnl = positions.reduce((acc, p) => acc + calcPnL(p, price), 0);
+      const equity = balance + openPnl;
+      const wins = history.filter(h => h.pnl > 0).length;
+      const wr = history.length ? Math.round((wins / history.length) * 100) : 0;
+
+      document.getElementById('st-bal').textContent = `$${balance.toFixed(2)}`;
+      document.getElementById('st-eq').textContent = `$${equity.toFixed(2)}`;
+      const pnlEl = document.getElementById('st-pnl');
+      pnlEl.textContent = `${openPnl >= 0 ? '+' : ''}$${openPnl.toFixed(2)}`;
+      pnlEl.className = 'stat-val ' + (openPnl >= 0 ? 'green' : 'red');
+      document.getElementById('st-wr').textContent = `${wr}%`;
+
+      const pb = document.getElementById('positions-box');
+      pb.innerHTML = positions.map(p => {
+        const pnl = calcPnL(p, price);
+        return `<div class="card pos-card">
+          <div>
+            <strong class="${p.type === 'BUY' ? 'green' : 'red'}">${p.type} ${p.lots}</strong> @ ${p.entry.toFixed(4)}
+            <div class="small">SL: ${p.sl || '-'} • TP: ${p.tp || '-'} • ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}</div>
+          </div>
+          <button class="btn btn-slate" style="width:auto;padding:6px 10px;font-size:0.75rem;" onclick="closeById(${p.id})">Close</button>
+        </div>`;
+      }).join('');
+
+      const hl = document.getElementById('history-list');
+      if (!history.length) {
+        hl.innerHTML = '<div class="small">No closed trades yet.</div>';
+      } else {
+        hl.innerHTML = history.map(h => `
+          <div class="card pos-card">
+            <div>
+              <strong>${h.type} ${h.lots}</strong> (${h.reason})
+              <div class="small">${h.entry.toFixed(4)} → ${h.close.toFixed(4)}</div>
+            </div>
+            <strong class="${h.pnl >= 0 ? 'green' : 'red'}">${h.pnl >= 0 ? '+' : ''}$${h.pnl.toFixed(2)}</strong>
+          </div>
+        `).join('');
+      }
+    }
+
+    loadState();
+  </script>
+</body>
+</html>
