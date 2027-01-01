@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b1120" />
+  <link rel="icon" href="data:," />
   <title>FX Backtest Studio (Binance Edition)</title>
-  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: #0b1120; color: #e2e8f0; padding-bottom: 28px; }
@@ -21,6 +21,7 @@
     .stat-val { font-size: 0.82rem; font-weight: 700; margin-top: 2px; }
     .green { color: #22c55e; } .red { color: #ef4444; }
     #chart-wrap { position: relative; width: 100%; height: 320px; background: #0b1120; }
+      #chart-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
     #vline-overlay {
       position: absolute; top: 0; bottom: 26px; width: 2px; background: rgba(250, 204, 21, 0.75);
       pointer-events: none; display: none; z-index: 5;
@@ -183,10 +184,16 @@
         </div>
       </div>
       <div class="row">
+        <div class="col">
+          <label>Cloudflare Worker URL (Optional)</label>
+          <input type="url" id="proxy-url" placeholder="https://your-worker.workers.dev" />
+        </div>
+      </div>
+      <div class="row">
         <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
         <button class="btn btn-slate" style="width:auto;padding:10px 12px;" onclick="clearEndDate()">Clear End</button>
       </div>
-      <div class="small">No API key needed. Downloads in batches of 1,000 candles (up to 5,000 cached for offline replay).</div>
+      <div class="small">Use your deployed Worker URL if direct Binance access is blocked. Downloads up to 5,000 candles for offline replay.</div>
     </div>
 
     <div class="card">
@@ -224,6 +231,147 @@
   </div>
 
   <script>
+    const LightweightCharts = {
+      CrosshairMode: { Normal: 0 },
+      LineStyle: { Solid: 0, Dashed: 1, Dotted: 2 },
+      createChart(container) {
+        const canvas = document.createElement('canvas');
+        container.prepend(canvas);
+        const ctx = canvas.getContext('2d');
+        let series = null;
+        let size = { width: 0, height: 0 };
+
+        function resize() {
+          const rect = container.getBoundingClientRect();
+          const dpr = window.devicePixelRatio || 1;
+          size = { width: rect.width, height: rect.height };
+          canvas.width = Math.max(1, Math.round(rect.width * dpr));
+          canvas.height = Math.max(1, Math.round(rect.height * dpr));
+          canvas.style.width = rect.width + 'px';
+          canvas.style.height = rect.height + 'px';
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          draw();
+        }
+
+        function draw() {
+          const { width, height } = size;
+          ctx.clearRect(0, 0, width, height);
+          ctx.fillStyle = '#0b1120';
+          ctx.fillRect(0, 0, width, height);
+          if (!series || !series.data.length) return;
+
+          const data = series.data;
+          const rightPad = 58;
+          const bottomPad = 26;
+          const leftPad = 8;
+          const plotWidth = Math.max(1, width - leftPad - rightPad);
+          const plotHeight = Math.max(1, height - bottomPad);
+          let low = Infinity;
+          let high = -Infinity;
+          data.forEach(c => {
+            low = Math.min(low, c.low);
+            high = Math.max(high, c.high);
+          });
+          if (!isFinite(low) || !isFinite(high) || high === low) {
+            low -= 1;
+            high += 1;
+          }
+
+          ctx.strokeStyle = '#1e293b';
+          ctx.lineWidth = 1;
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '10px system-ui';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          for (let i = 0; i <= 4; i++) {
+            const y = bottomPad + (plotHeight - bottomPad) * i / 4;
+            ctx.beginPath();
+            ctx.moveTo(leftPad, y);
+            ctx.lineTo(width - rightPad, y);
+            ctx.stroke();
+            const price = high - (high - low) * i / 4;
+            ctx.fillText(price >= 100 ? price.toFixed(2) : price.toFixed(4), width - 4, y);
+          }
+
+          const candleWidth = Math.max(1, plotWidth / data.length);
+          const bodyWidth = Math.max(1, Math.min(8, candleWidth * 0.6));
+          const yForPrice = price => bottomPad + (high - price) / (high - low) * (plotHeight - bottomPad);
+          data.forEach((c, i) => {
+            const x = leftPad + (i + 0.5) * candleWidth;
+            const up = c.close >= c.open;
+            ctx.strokeStyle = up ? '#22c55e' : '#ef4444';
+            ctx.fillStyle = up ? '#22c55e' : '#ef4444';
+            ctx.beginPath();
+            ctx.moveTo(x, yForPrice(c.high));
+            ctx.lineTo(x, yForPrice(c.low));
+            ctx.stroke();
+            const openY = yForPrice(c.open);
+            const closeY = yForPrice(c.close);
+            ctx.fillRect(x - bodyWidth / 2, Math.min(openY, closeY),
+              bodyWidth, Math.max(1, Math.abs(closeY - openY)));
+          });
+
+          for (const line of series.priceLines) {
+            const y = yForPrice(line.price);
+            ctx.strokeStyle = line.color;
+            ctx.setLineDash(line.lineStyle === 1 ? [6, 4] : line.lineStyle === 2 ? [2, 4] : []);
+            ctx.beginPath();
+            ctx.moveTo(leftPad, y);
+            ctx.lineTo(width - rightPad, y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.fillStyle = line.color;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(line.title || '', leftPad + 4, y - 2);
+          }
+
+          ctx.fillStyle = '#94a3b8';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          const labelCount = Math.min(5, data.length);
+          for (let i = 0; i < labelCount; i++) {
+            const index = Math.round(i * (data.length - 1) / Math.max(1, labelCount - 1));
+            const x = leftPad + (index + 0.5) * candleWidth;
+            const date = new Date(data[index].time * 1000);
+            ctx.fillText(date.toISOString().slice(0, 10), x - 18, height - 18);
+          }
+        }
+
+        const chart = {
+          applyOptions() { resize(); },
+          addCandlestickSeries() {
+            series = {
+              data: [],
+              priceLines: [],
+              setData(data) { this.data = data.slice(); draw(); },
+              update(candle) {
+                const index = this.data.findIndex(c => c.time === candle.time);
+                if (index >= 0) this.data[index] = candle;
+                else this.data.push(candle);
+                draw();
+              },
+              createPriceLine(options) {
+                const line = { ...options };
+                this.priceLines.push(line);
+                draw();
+                return line;
+              },
+              removePriceLine(line) {
+                this.priceLines = this.priceLines.filter(l => l !== line);
+                draw();
+              }
+            };
+            resize();
+            return series;
+          }
+        };
+        resize();
+        window.requestAnimationFrame(resize);
+        return chart;
+      }
+    };
+
     const chartEl = document.getElementById('chart-wrap');
     const chart = LightweightCharts.createChart(chartEl, {
       layout: { background: { color: '#0b1120' }, textColor: '#cbd5e1' },
@@ -262,18 +410,25 @@
     }
 
     function saveState() {
-      localStorage.setItem('fxbt_bn_state', JSON.stringify({
-        balance, positions, history,
+      try {
+        localStorage.setItem('fxbt_bn_state', JSON.stringify({
+        balance, positions, history, cursor,
         pair: document.getElementById('pair').value,
         tf: document.getElementById('tf').value,
         startDate: document.getElementById('start-date').value,
         endDate: document.getElementById('end-date').value,
+        proxyUrl: document.getElementById('proxy-url').value,
         customBal: document.getElementById('custom-bal').value
-      }));
+        }));
+      } catch {
+        setStatus('Browser storage is unavailable; changes will not persist after refresh.');
+      }
     }
 
     function loadState() {
-      const raw = localStorage.getItem('fxbt_bn_state');
+      let raw = null;
+      let cached = null;
+      try { raw = localStorage.getItem('fxbt_bn_state'); } catch {}
       if (raw) {
         try {
           const s = JSON.parse(raw);
@@ -284,21 +439,27 @@
           if (s.tf) document.getElementById('tf').value = s.tf;
           if (s.startDate) document.getElementById('start-date').value = s.startDate;
           if (s.endDate) document.getElementById('end-date').value = s.endDate;
+          if (s.proxyUrl) document.getElementById('proxy-url').value = s.proxyUrl;
           if (s.customBal) document.getElementById('custom-bal').value = s.customBal;
+          if (Number.isInteger(s.cursor) && s.cursor >= 1) cursor = s.cursor;
         } catch {}
       }
       if (!document.getElementById('start-date').value) {
         const d = new Date(Date.now() - 14 * 86400000);
         document.getElementById('start-date').value = d.toISOString().slice(0, 10);
       }
-      const cached = localStorage.getItem('fxbt_bn_candles');
+      try { cached = localStorage.getItem('fxbt_bn_candles'); } catch {}
       if (cached) {
         try {
           const cObj = JSON.parse(cached);
-          allCandles = cObj.data || [];
+          allCandles = Array.isArray(cObj.data) ? cObj.data.filter(c =>
+            c && Number.isFinite(c.time) && Number.isFinite(c.open) &&
+            Number.isFinite(c.high) && Number.isFinite(c.low) && Number.isFinite(c.close)
+          ) : [];
           const rangeLabel = cObj.from && cObj.to ? ` (${cObj.from} → ${cObj.to})` : '';
           document.getElementById('pair-badge').textContent = `${cObj.pair} • ${cObj.tf}${rangeLabel} • Offline Ready`;
-          cursor = Math.min(60, allCandles.length);
+          const savedCursor = cursor;
+          cursor = allCandles.length ? Math.min(Math.max(savedCursor || 60, 1), allCandles.length) : 0;
           renderChart();
         } catch {}
       }
@@ -310,6 +471,7 @@
       const tf = document.getElementById('tf').value;
       const start = document.getElementById('start-date').value;
       const endInput = document.getElementById('end-date').value;
+      const proxyInput = document.getElementById('proxy-url').value.trim();
 
       if (!start) { setStatus('Please choose a start date.'); return; }
       const startMs = Date.parse(start + 'T00:00:00Z');
@@ -324,26 +486,63 @@
       saveState();
       setStatus(`Downloading ${pair} (${tf}) from Binance...`);
 
+      let proxyBaseUrl = null;
+      if (proxyInput) {
+        try {
+          const parsedProxyUrl = new URL(proxyInput);
+          if (parsedProxyUrl.protocol !== 'https:' || parsedProxyUrl.pathname !== '/' ||
+              parsedProxyUrl.search || parsedProxyUrl.hash || parsedProxyUrl.username ||
+              parsedProxyUrl.password) {
+            throw new Error('Use the Worker HTTPS origin only, e.g. https://your-worker.workers.dev');
+          }
+          proxyBaseUrl = parsedProxyUrl.origin;
+        } catch (e) {
+          setStatus(`Invalid Worker URL. ${e.message}`);
+          return;
+        }
+      }
+
       const MAX_CANDLES = 5000;
       let nextStart = startMs;
       const collected = [];
+      const endpoints = [
+        ...(proxyBaseUrl ? [{ name: 'Worker proxy', baseUrl: proxyBaseUrl }] : []),
+        { name: 'Binance API', baseUrl: 'https://api.binance.com' },
+        { name: 'Binance API 1', baseUrl: 'https://api1.binance.com' },
+        { name: 'Binance API 2', baseUrl: 'https://api2.binance.com' },
+        { name: 'Binance API 3', baseUrl: 'https://api3.binance.com' },
+        { name: 'Binance API 4', baseUrl: 'https://api4.binance.com' },
+        { name: 'Binance data API', baseUrl: 'https://data-api.binance.vision' }
+      ];
 
       try {
         while (nextStart < endMs && collected.length < MAX_CANDLES) {
-          const url =
-            `https://api.binance.com/api/v3/klines` +
-            `?symbol=${encodeURIComponent(pair)}` +
-            `&interval=${encodeURIComponent(tf)}` +
-            `&startTime=${nextStart}` +
-            `&endTime=${endMs}` +
-            `&limit=1000`;
-
-          const res = await fetch(url);
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const rows = await res.json();
+          let rows = null;
+          let lastError = null;
+          const failures = [];
+          for (const endpoint of endpoints) {
+            const url = new URL(endpoint.baseUrl);
+            url.searchParams.set('symbol', pair);
+            url.searchParams.set('interval', tf);
+            url.searchParams.set('startTime', String(nextStart));
+            url.searchParams.set('endTime', String(endMs));
+            url.searchParams.set('limit', '1000');
+            try {
+              const res = await fetch(url);
+              if (!res.ok) throw new Error(`${endpoint.name} returned HTTP ${res.status}`);
+              rows = await res.json();
+              lastError = null;
+              break;
+            } catch (e) {
+              lastError = e;
+              failures.push(`${endpoint.name}: ${e.message}`);
+            }
+          }
+          if (lastError) throw new Error(failures.join('; '));
           if (!Array.isArray(rows) || rows.length === 0) break;
 
           for (const r of rows) {
+            if (!Array.isArray(r) || r.length < 5) continue;
             collected.push({
               time: Math.floor(Number(r[0]) / 1000),
               open: Number(r[1]),
@@ -355,7 +554,9 @@
 
           const lastOpenTime = Number(rows[rows.length - 1][0]);
           if (rows.length < 1000 || lastOpenTime >= endMs) break;
-          nextStart = lastOpenTime + 1;
+          const newNextStart = lastOpenTime + 1;
+          if (newNextStart <= nextStart) break;
+          nextStart = newNextStart;
           setStatus(`Downloaded ${collected.length} candles so far...`);
         }
 
@@ -365,7 +566,9 @@
           .filter(c => {
             if (seen.has(c.time)) return false;
             seen.add(c.time);
-            return !isNaN(c.open) && !isNaN(c.close);
+            return Number.isFinite(c.time) && Number.isFinite(c.open) &&
+              Number.isFinite(c.high) && Number.isFinite(c.low) &&
+              Number.isFinite(c.close);
           })
           .sort((a, b) => a.time - b.time);
 
@@ -376,15 +579,20 @@
 
         allCandles = parsed;
         cursor = Math.min(60, allCandles.length);
-        const actualTo = endInput || new Date(parsed[parsed.length - 1].time * 1000).toISOString().slice(0, 10);
-        localStorage.setItem('fxbt_bn_candles', JSON.stringify({
-          pair, tf, from: start, to: actualTo, data: allCandles
-        }));
+        const actualTo = new Date(parsed[parsed.length - 1].time * 1000).toISOString().slice(0, 10);
+        try {
+          localStorage.setItem('fxbt_bn_candles', JSON.stringify({
+            pair, tf, from: start, to: actualTo, data: allCandles
+          }));
+        } catch {
+          setStatus('Chart data loaded, but browser storage is too full to cache it offline.');
+        }
         document.getElementById('pair-badge').textContent = `${pair} • ${tf} (${allCandles.length} candles cached)`;
         renderChart();
+        saveState();
         setStatus(`Cached ${allCandles.length} candles (${start} to ${actualTo}). Safe to replay offline.`);
       } catch (e) {
-        setStatus(`Error loading Binance data (${e.message}). Check internet connection.`);
+        setStatus(`Unable to load Binance candles: ${e.message}. Check that your network or browser allows Binance API access.`);
       }
     }
 
@@ -440,6 +648,7 @@
       }
       positions = remaining;
       redrawTradeLines();
+      saveState();
       renderUI();
     }
 
@@ -468,6 +677,7 @@
       if (idx === -1) { setStatus('Date not found in cached candles.'); return; }
       cursor = Math.max(1, idx + 1);
       renderChart();
+      saveState();
       setStatus(`Jumped to ${target}`);
     }
 
@@ -496,9 +706,31 @@
     function openTrade(type) {
       const price = getCurrentPrice();
       if (!price) { setStatus('Load chart data first.'); return; }
-      const qty = Number(document.getElementById('qty').value) || 1;
-      const slVal = Number(document.getElementById('sl-input').value) || null;
-      const tpVal = Number(document.getElementById('tp-input').value) || null;
+      const qty = Number(document.getElementById('qty').value);
+      const slValRaw = document.getElementById('sl-input').value;
+      const tpValRaw = document.getElementById('tp-input').value;
+      const slVal = slValRaw === '' ? null : Number(slValRaw);
+      const tpVal = tpValRaw === '' ? null : Number(tpValRaw);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        setStatus('Quantity must be greater than zero.');
+        return;
+      }
+      if (slVal !== null && (!Number.isFinite(slVal) || slVal <= 0)) {
+        setStatus('Stop loss must be a positive price.');
+        return;
+      }
+      if (tpVal !== null && (!Number.isFinite(tpVal) || tpVal <= 0)) {
+        setStatus('Take profit must be a positive price.');
+        return;
+      }
+      if (type === 'BUY' && ((slVal !== null && slVal >= price) || (tpVal !== null && tpVal <= price))) {
+        setStatus('For BUY trades, SL must be below entry and TP above entry.');
+        return;
+      }
+      if (type === 'SELL' && ((slVal !== null && slVal <= price) || (tpVal !== null && tpVal >= price))) {
+        setStatus('For SELL trades, SL must be above entry and TP below entry.');
+        return;
+      }
       positions.push({
         id: Date.now(), type, entry: price, qty,
         sl: slVal, tp: tpVal, lev: document.getElementById('leverage').value
@@ -552,7 +784,10 @@
 
     function setHorizontalLine() {
       const val = Number(document.getElementById('hline-price').value);
-      if (!val) return;
+      if (!Number.isFinite(val) || val <= 0) {
+        setStatus('Horizontal line price must be greater than zero.');
+        return;
+      }
       clearHorizontalLine();
       customHLine = series.createPriceLine({
         price: val, color: '#38bdf8', lineWidth: 2,
