@@ -199,7 +199,8 @@
           <input type="file" id="candle-file" accept=".zip,.csv,text/csv,application/zip" onchange="importCandleFile()" />
         </div>
       </div>
-      <div class="small">If network downloads are blocked, import Binance's public historical ZIP/CSV file. Up to 5,000 candles are cached for replay.</div>
+      <div class="small">No API key needed. If Binance is unreachable, the app tries Coinbase's public USD markets. Coinbase prices may differ slightly from Binance USDT prices.</div>
+      <div class="small">If both networks are blocked, import a Binance ZIP/CSV file. Up to 5,000 candles are cached for replay.</div>
     </div>
 
     <div class="card">
@@ -488,6 +489,77 @@
       });
     }
 
+    function aggregateFourHourCandles(hourlyCandles) {
+      const groups = new Map();
+      for (const candle of hourlyCandles) {
+        const bucket = Math.floor(candle.time / 14400) * 14400;
+        const existing = groups.get(bucket);
+        if (existing) {
+          existing.high = Math.max(existing.high, candle.high);
+          existing.low = Math.min(existing.low, candle.low);
+          existing.close = candle.close;
+        } else {
+          groups.set(bucket, { ...candle, time: bucket });
+        }
+      }
+      return [...groups.values()].sort((a, b) => a.time - b.time);
+    }
+
+    async function fetchCoinbaseCandles(pair, tf, startMs, endMs, maxCandles) {
+      const products = {
+        ETHUSDT: 'ETH-USD',
+        XRPUSDT: 'XRP-USD',
+        BTCUSDT: 'BTC-USD',
+        SOLUSDT: 'SOL-USD',
+        BNBUSDT: 'BNB-USD',
+        EURUSDT: 'EUR-USD',
+        PAXGUSDT: 'PAXG-USD'
+      };
+      const product = products[pair];
+      if (!product) throw new Error('No Coinbase USD market is mapped for this pair.');
+      const granularitySeconds = { '5m': 300, '15m': 900, '1h': 3600, '4h': 3600, '1d': 86400 }[tf];
+      if (!granularitySeconds) throw new Error('This timeframe is not supported by the Coinbase fallback.');
+
+      const intervalMs = granularitySeconds * 1000;
+      const candlesByTime = new Map();
+      let nextStart = Math.floor(startMs / intervalMs) * intervalMs;
+      let requestCount = 0;
+      while (nextStart <= endMs && candlesByTime.size < maxCandles && requestCount < 20) {
+        const pageEnd = Math.min(endMs, nextStart + intervalMs * 299);
+        const url = new URL(
+          `https://api.exchange.coinbase.com/products/${encodeURIComponent(product)}/candles`
+        );
+        url.searchParams.set('granularity', String(granularitySeconds));
+        url.searchParams.set('start', new Date(nextStart).toISOString());
+        url.searchParams.set('end', new Date(pageEnd).toISOString());
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Coinbase returned HTTP ${response.status}`);
+        const rows = await response.json();
+        if (!Array.isArray(rows) || !rows.length) break;
+
+        const pageCandles = rows.flatMap(row => {
+          if (!Array.isArray(row) || row.length < 5) return [];
+          const [time, low, high, open, close] = row.slice(0, 5).map(Number);
+          if (![time, low, high, open, close].every(Number.isFinite)) return [];
+          const timeMs = time * 1000;
+          if (timeMs < startMs || timeMs > endMs) return [];
+          return [{ time, open, high, low, close }];
+        }).sort((a, b) => a.time - b.time);
+
+        for (const candle of pageCandles) candlesByTime.set(candle.time, candle);
+        const lastTime = pageCandles.length ? pageCandles[pageCandles.length - 1].time : NaN;
+        if (!Number.isFinite(lastTime) || rows.length < 300) break;
+        const newStart = (lastTime + granularitySeconds) * 1000;
+        if (newStart <= nextStart) break;
+        nextStart = newStart;
+        requestCount++;
+        setStatus(`Downloaded ${candlesByTime.size} Coinbase candles so far...`);
+      }
+
+      const candles = [...candlesByTime.values()].sort((a, b) => a.time - b.time);
+      return (tf === '4h' ? aggregateFourHourCandles(candles) : candles).slice(0, maxCandles);
+    }
+
     async function readBinanceZipCsv(buffer) {
       const bytes = new Uint8Array(buffer);
       const view = new DataView(buffer);
@@ -753,22 +825,38 @@
             Number.isFinite(c.close);
         })
         .sort((a, b) => a.time - b.time);
+      let source = 'Binance API';
 
       if (!parsed.length) {
-        setStatus('Direct Binance API unavailable. Trying its historical data archive...');
+        setStatus('Binance is unreachable. Trying Coinbase public market data...');
+        let coinbaseFailure = null;
         try {
-          parsed = await fetchBinanceArchiveCandles(pair, tf, startMs, endMs, MAX_CANDLES);
+          parsed = await fetchCoinbaseCandles(pair, tf, startMs, endMs, MAX_CANDLES);
         } catch (e) {
-          const apiMessage = apiFailure ? `Direct API failed (${apiFailure.message}); ` : '';
-          setStatus(`${apiMessage}historical archive failed (${e.message}). Import the Binance ZIP/CSV file below as an alternative.`);
-          return;
+          coinbaseFailure = e;
+        }
+        if (parsed.length) {
+          source = 'Coinbase public USD market';
+        } else {
+          setStatus('Coinbase did not return candles. Trying Binance historical archives...');
+          try {
+            parsed = await fetchBinanceArchiveCandles(pair, tf, startMs, endMs, MAX_CANDLES);
+            source = 'Binance historical archive';
+          } catch (e) {
+            const apiMessage = apiFailure ? 'Binance API hosts were unreachable. ' : 'Binance API returned no candles. ';
+            const coinbaseMessage = coinbaseFailure
+              ? `Coinbase failed (${coinbaseFailure.message}). `
+              : 'Coinbase returned no matching candles. ';
+            setStatus(`${apiMessage}${coinbaseMessage}Archive failed (${e.message}). The public networks may be blocked.`);
+            return;
+          }
         }
       }
       if (!parsed.length) {
-        setStatus('No matching candles were found. Check the symbol/date range or import the matching Binance ZIP/CSV file below.');
+        setStatus('No matching candles found. Check the pair and dates, or import a Binance ZIP/CSV file.');
         return;
       }
-      useCandles(parsed, pair, tf, start, apiFailure ? 'Binance historical archive' : 'Binance API');
+      useCandles(parsed, pair, tf, start, source);
     }
 
     function renderChart() {
