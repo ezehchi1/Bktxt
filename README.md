@@ -2,8 +2,9 @@
 
 The static backtest app tries public, no-key candle endpoints from the browser:
 CryptoCompare, Bybit, OKX, then Gate.io. If a direct request fails, it retries
-through AllOrigins and CORSProxy public relays. It caches up to 5,000 candles
-for offline replay. No API key, account, or user configuration is needed.
+through AllOrigins, CodeTabs, and CORSProxy public relays. It caches up to
+5,000 candles for offline replay. No API key, account, or user configuration
+is needed.
 
 The public relays receive the requested provider URL, including the selected
 market and time range, and may rate-limit or become unavailable. If the phone's

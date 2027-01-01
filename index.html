@@ -187,7 +187,7 @@
         <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
         <button class="btn btn-slate" style="width:auto;padding:10px 12px;" onclick="clearEndDate()">Clear End</button>
       </div>
-      <div class="small">No API keys or extra setup. The app tries CryptoCompare, Bybit, OKX, and Gate.io directly, then retries through public CORS relays if direct access fails. Relays may rate-limit requests. Up to 5,000 candles are cached for replay.</div>
+      <div class="small">No API keys or extra setup. The app tries CryptoCompare, Bybit, OKX, and Gate.io directly, then retries through public CORS relays if direct access fails. Relays may rate-limit requests or become unavailable. Up to 5,000 candles are cached for replay.</div>
     </div>
 
     <div class="card">
@@ -397,6 +397,11 @@
         ['AllOrigins', (() => {
           const relay = new URL('https://api.allorigins.win/raw');
           relay.searchParams.set('url', url.toString());
+          return relay;
+        })()],
+        ['CodeTabs', (() => {
+          const relay = new URL('https://api.codetabs.com/v1/proxy');
+          relay.searchParams.set('quest', url.toString());
           return relay;
         })()],
         ['CORS proxy', (() => {
