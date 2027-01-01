@@ -187,12 +187,7 @@
         <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
         <button class="btn btn-slate" style="width:auto;padding:10px 12px;" onclick="clearEndDate()">Clear End</button>
       </div>
-      <label for="chart-relay-url">Market-data relay URL (optional)</label>
-      <div class="row">
-        <input type="url" id="chart-relay-url" placeholder="https://your-worker.workers.dev" />
-        <button class="btn btn-slate" style="width:auto;padding:8px 14px;" onclick="saveChartRelayUrl()">Save</button>
-      </div>
-      <div class="small">A relay can fetch candles when your network blocks provider connections. See README for one-time setup. Leave blank to try direct CryptoCompare and Bybit requests. Up to 5,000 candles are cached for replay.</div>
+      <div class="small">No API keys or extra setup. The app tries public CryptoCompare, Bybit, OKX, and Gate.io candle endpoints. Up to 5,000 candles are cached for replay.</div>
     </div>
 
     <div class="card">
@@ -396,40 +391,6 @@
     let lineRefs = {};
 
     function setStatus(msg) { document.getElementById('status').textContent = msg; }
-    function getChartRelayUrl() {
-      try {
-        return localStorage.getItem('fxbt_chart_relay_url') || '';
-      } catch {
-        return '';
-      }
-    }
-    function saveChartRelayUrl() {
-      const input = document.getElementById('chart-relay-url');
-      const value = input.value.trim();
-      if (value) {
-        let url;
-        try {
-          url = new URL(value);
-        } catch {
-          setStatus('Enter a valid HTTPS market-data relay URL.');
-          return;
-        }
-        if (url.protocol !== 'https:' || url.username || url.password ||
-            url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
-          setStatus('The relay URL must be an HTTPS origin without a path, query, or credentials.');
-          return;
-        }
-      }
-      try {
-        if (value) localStorage.setItem('fxbt_chart_relay_url', new URL(value).origin);
-        else localStorage.removeItem('fxbt_chart_relay_url');
-      } catch {
-        setStatus('Could not save the relay URL in browser storage.');
-        return;
-      }
-      input.value = getChartRelayUrl();
-      setStatus(value ? 'Market-data relay URL saved on this device.' : 'Market-data relay URL cleared.');
-    }
     function showTab(id) {
       ['trade', 'setup', 'lines', 'hist'].forEach(t => {
         document.getElementById('p-' + t).classList.toggle('hidden', t !== id);
@@ -460,7 +421,6 @@
     function loadState() {
       let raw = null;
       let cached = null;
-      document.getElementById('chart-relay-url').value = getChartRelayUrl();
       try { raw = localStorage.getItem('fxbt_bn_state'); } catch {}
       if (raw) {
         try {
@@ -529,11 +489,7 @@
         const remainingCount = Math.ceil((endSeconds - cursor) / settings.seconds) + 1;
         const limit = Math.min(maxCandles - candlesByTime.size, remainingCount, 2000);
         const pageEnd = Math.min(endSeconds, cursor + settings.seconds * (limit - 1));
-        const relayUrl = getChartRelayUrl();
-        const url = relayUrl
-          ? new URL('/cryptocompare', relayUrl)
-          : new URL(`https://min-api.cryptocompare.com/data/v2/${settings.endpoint}`);
-        if (relayUrl) url.searchParams.set('endpoint', settings.endpoint);
+        const url = new URL(`https://min-api.cryptocompare.com/data/v2/${settings.endpoint}`);
         url.searchParams.set('fsym', symbol);
         url.searchParams.set('tsym', 'USD');
         url.searchParams.set('limit', String(limit));
@@ -593,10 +549,7 @@
         const remainingCount = Math.ceil((endMs - cursor) / intervalMs) + 1;
         const limit = Math.min(1000, maxCandles - candlesByTime.size, remainingCount);
         const pageEnd = Math.min(endMs, cursor + intervalMs * (limit - 1));
-        const relayUrl = getChartRelayUrl();
-        const url = relayUrl
-          ? new URL('/bybit', relayUrl)
-          : new URL('https://api.bybit.com/v5/market/kline');
+        const url = new URL('https://api.bybit.com/v5/market/kline');
         url.searchParams.set('category', 'spot');
         url.searchParams.set('symbol', pair);
         url.searchParams.set('interval', interval);
@@ -630,6 +583,104 @@
         cursor = nextCursor;
         requests++;
         setStatus(`Downloaded ${candlesByTime.size} Bybit candles so far...`);
+      }
+
+      return [...candlesByTime.values()].sort((a, b) => a.time - b.time).slice(0, maxCandles);
+    }
+
+    async function fetchOkxCandles(pair, tf, startMs, endMs, maxCandles) {
+      const intervalByTimeframe = { '5m': '5m', '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D' };
+      const intervalSeconds = { '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 }[tf];
+      const interval = intervalByTimeframe[tf];
+      if (!interval || !intervalSeconds || !/^(ETH|XRP|BTC|SOL|BNB|EUR|PAXG)USDT$/.test(pair)) {
+        throw new Error('Unsupported OKX market or timeframe.');
+      }
+
+      const candlesByTime = new Map();
+      let cursor = endMs;
+      let requests = 0;
+      while (cursor >= startMs && candlesByTime.size < maxCandles && requests < 20) {
+        const remainingCount = Math.ceil((cursor - startMs) / (intervalSeconds * 1000)) + 1;
+        const limit = Math.min(300, maxCandles - candlesByTime.size, remainingCount);
+        const url = new URL('https://www.okx.com/api/v5/market/history-candles');
+        url.searchParams.set('instId', `${pair.slice(0, -4)}-USDT`);
+        url.searchParams.set('bar', interval);
+        url.searchParams.set('after', String(cursor));
+        url.searchParams.set('limit', String(limit));
+
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`OKX returned HTTP ${response.status}`);
+        const payload = await response.json();
+        if (payload.code !== '0') throw new Error(payload.msg || 'OKX returned an unsuccessful response.');
+        const rows = payload.data;
+        if (!Array.isArray(rows) || !rows.length) break;
+
+        const pageCandles = rows.flatMap(row => {
+          if (!Array.isArray(row) || row.length < 5) return [];
+          const [timeMs, open, high, low, close] = row.slice(0, 5).map(Number);
+          if (![timeMs, open, high, low, close].every(Number.isFinite) ||
+              timeMs < startMs || timeMs > endMs) return [];
+          return [{ time: Math.floor(timeMs / 1000), open, high, low, close }];
+        }).sort((a, b) => a.time - b.time);
+
+        for (const candle of pageCandles) candlesByTime.set(candle.time, candle);
+        const oldestTime = pageCandles.length ? pageCandles[0].time * 1000 : NaN;
+        if (!Number.isFinite(oldestTime) || rows.length < limit || oldestTime <= startMs) break;
+        if (oldestTime >= cursor) break;
+        cursor = oldestTime - 1;
+        requests++;
+        setStatus(`Downloaded ${candlesByTime.size} OKX candles so far...`);
+      }
+
+      return [...candlesByTime.values()].sort((a, b) => a.time - b.time).slice(0, maxCandles);
+    }
+
+    async function fetchGateCandles(pair, tf, startMs, endMs, maxCandles) {
+      const intervals = { '5m': '5m', '15m': '15m', '1h': '1h', '4h': '4h', '1d': '1d' };
+      const intervalSeconds = { '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 }[tf];
+      const interval = intervals[tf];
+      if (!interval || !intervalSeconds || !/^(ETH|XRP|BTC|SOL|BNB|EUR|PAXG)USDT$/.test(pair)) {
+        throw new Error('Unsupported Gate.io market or timeframe.');
+      }
+
+      const candlesByTime = new Map();
+      const startSeconds = Math.floor(startMs / 1000);
+      const endSeconds = Math.floor(endMs / 1000);
+      let cursor = startSeconds;
+      let requests = 0;
+      while (cursor <= endSeconds && candlesByTime.size < maxCandles && requests < 20) {
+        const remainingCount = Math.ceil((endSeconds - cursor) / intervalSeconds) + 1;
+        const limit = Math.min(1000, maxCandles - candlesByTime.size, remainingCount);
+        const pageEnd = Math.min(endSeconds, cursor + intervalSeconds * (limit - 1));
+        const url = new URL('https://api.gateio.ws/api/v4/spot/candlesticks');
+        url.searchParams.set('currency_pair', `${pair.slice(0, -4)}_USDT`);
+        url.searchParams.set('interval', interval);
+        url.searchParams.set('from', String(cursor));
+        url.searchParams.set('to', String(pageEnd));
+        url.searchParams.set('limit', String(limit));
+
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Gate.io returned HTTP ${response.status}`);
+        const rows = await response.json();
+        if (!Array.isArray(rows) || !rows.length) break;
+
+        const pageCandles = rows.flatMap(row => {
+          if (!Array.isArray(row) || row.length < 6) return [];
+          const [time, , close, high, low, open] = row.map(Number);
+          if (![time, open, high, low, close].every(Number.isFinite)) return [];
+          const timeMs = time * 1000;
+          if (timeMs < startMs || timeMs > endMs) return [];
+          return [{ time, open, high, low, close }];
+        }).sort((a, b) => a.time - b.time);
+
+        for (const candle of pageCandles) candlesByTime.set(candle.time, candle);
+        const lastTime = pageCandles.length ? pageCandles[pageCandles.length - 1].time : NaN;
+        if (!Number.isFinite(lastTime) || rows.length < limit) break;
+        const nextCursor = lastTime + intervalSeconds;
+        if (nextCursor <= cursor) break;
+        cursor = nextCursor;
+        requests++;
+        setStatus(`Downloaded ${candlesByTime.size} Gate.io candles so far...`);
       }
 
       return [...candlesByTime.values()].sort((a, b) => a.time - b.time).slice(0, maxCandles);
@@ -672,33 +723,30 @@
 
       saveState();
       const MAX_CANDLES = 5000;
-      const relayUrl = getChartRelayUrl();
-      setStatus(`Downloading ${pair} (${tf}) from CryptoCompare${relayUrl ? ' via relay' : ''}...`);
       let parsed = [];
-      let cryptoCompareFailure = null;
-      let source = relayUrl ? 'CryptoCompare via relay' : 'CryptoCompare public market data';
-      try {
-        parsed = await fetchCryptoCompareCandles(pair, tf, startMs, endMs, MAX_CANDLES);
-      } catch (e) {
-        cryptoCompareFailure = e;
-      }
-
-      if (!parsed.length) {
-        setStatus('CryptoCompare did not return candles. Trying Bybit public market data...');
-        let bybitFailure = null;
+      let source = '';
+      const failures = [];
+      const providers = [
+        ['CryptoCompare', 'CryptoCompare public market data', fetchCryptoCompareCandles],
+        ['Bybit', 'Bybit public market data', fetchBybitCandles],
+        ['OKX', 'OKX public market data', fetchOkxCandles],
+        ['Gate.io', 'Gate.io public market data', fetchGateCandles]
+      ];
+      for (const [providerName, providerSource, fetchProvider] of providers) {
+        setStatus(`Downloading ${pair} (${tf}) from ${providerName}...`);
         try {
-          parsed = await fetchBybitCandles(pair, tf, startMs, endMs, MAX_CANDLES);
-          if (parsed.length) source = relayUrl ? 'Bybit via relay' : 'Bybit public market data';
+          parsed = await fetchProvider(pair, tf, startMs, endMs, MAX_CANDLES);
+          if (parsed.length) {
+            source = providerSource;
+            break;
+          }
+          failures.push(`${providerName}: no matching candles`);
         } catch (e) {
-          bybitFailure = e;
-        }
-        if (!parsed.length) {
-          setStatus(`CryptoCompare failed (${cryptoCompareFailure ? cryptoCompareFailure.message : 'no matching candles'}); Bybit failed (${bybitFailure ? bybitFailure.message : 'no matching candles'}).`);
-          return;
+          failures.push(`${providerName}: ${e.message}`);
         }
       }
       if (!parsed.length) {
-        setStatus('No matching candles found for this pair and date range.');
+        setStatus(`No provider returned candles. ${failures.join('; ')}`);
         return;
       }
       useCandles(parsed, pair, tf, start, source);
