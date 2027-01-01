@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b1120" />
   <link rel="icon" href="data:," />
-  <title>FX Backtest Studio (Binance Edition)</title>
+  <title>FX Backtest Studio (Public Market Data)</title>
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: #0b1120; color: #e2e8f0; padding-bottom: 28px; }
@@ -81,7 +81,7 @@
   <div id="chart-wrap">
     <div id="vline-overlay"></div>
   </div>
-  <div id="status">Ready. Open Setup tab to download Binance historical candles (no API key required).</div>
+  <div id="status">Ready. Open Setup to download public market candles (no API key required).</div>
 
   <div class="tabs">
     <button id="t-trade" class="active" onclick="showTab('trade')">Trade</button>
@@ -151,7 +151,7 @@
     <div class="card">
       <div class="row">
         <div class="col">
-          <label>Pair (Binance Public Spot)</label>
+          <label>Pair</label>
           <select id="pair">
             <option value="ETHUSDT">ETH/USD (ETHUSDT)</option>
             <option value="XRPUSDT">XRP/USD (XRPUSDT)</option>
@@ -184,23 +184,10 @@
         </div>
       </div>
       <div class="row">
-        <div class="col">
-          <label>Cloudflare Worker URL (Optional)</label>
-          <input type="url" id="proxy-url" placeholder="https://your-worker.workers.dev" />
-        </div>
-      </div>
-      <div class="row">
         <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
         <button class="btn btn-slate" style="width:auto;padding:10px 12px;" onclick="clearEndDate()">Clear End</button>
       </div>
-      <div class="row">
-        <div class="col">
-          <label>Import Binance candle archive (.zip or .csv)</label>
-          <input type="file" id="candle-file" accept=".zip,.csv,text/csv,application/zip" onchange="importCandleFile()" />
-        </div>
-      </div>
-      <div class="small">No API key needed. If Binance is unreachable, the app tries Coinbase and CryptoCompare public USD markets. Prices may differ slightly from Binance USDT.</div>
-      <div class="small">If both networks are blocked, import a Binance ZIP/CSV file. Up to 5,000 candles are cached for replay.</div>
+      <div class="small">No API key or proxy setup needed. The app tries CryptoCompare, then Bybit public market data. Up to 5,000 candles are cached for replay.</div>
     </div>
 
     <div class="card">
@@ -424,7 +411,6 @@
         tf: document.getElementById('tf').value,
         startDate: document.getElementById('start-date').value,
         endDate: document.getElementById('end-date').value,
-        proxyUrl: document.getElementById('proxy-url').value,
         customBal: document.getElementById('custom-bal').value
         }));
       } catch {
@@ -446,7 +432,6 @@
           if (s.tf) document.getElementById('tf').value = s.tf;
           if (s.startDate) document.getElementById('start-date').value = s.startDate;
           if (s.endDate) document.getElementById('end-date').value = s.endDate;
-          if (s.proxyUrl) document.getElementById('proxy-url').value = s.proxyUrl;
           if (s.customBal) document.getElementById('custom-bal').value = s.customBal;
           if (Number.isInteger(s.cursor) && s.cursor >= 1) cursor = s.cursor;
         } catch {}
@@ -471,93 +456,6 @@
         } catch {}
       }
       renderUI();
-    }
-
-    function parseBinanceKlineCsv(csvText) {
-      return csvText.split(/\r?\n/).flatMap(line => {
-        const fields = line.trim().split(',');
-        if (fields.length < 5) return [];
-        const values = fields.slice(0, 5).map(Number);
-        if (!values.every(Number.isFinite)) return [];
-        return [{
-          time: Math.floor(values[0] / 1000),
-          open: values[1],
-          high: values[2],
-          low: values[3],
-          close: values[4]
-        }];
-      });
-    }
-
-    function aggregateFourHourCandles(hourlyCandles) {
-      const groups = new Map();
-      for (const candle of hourlyCandles) {
-        const bucket = Math.floor(candle.time / 14400) * 14400;
-        const existing = groups.get(bucket);
-        if (existing) {
-          existing.high = Math.max(existing.high, candle.high);
-          existing.low = Math.min(existing.low, candle.low);
-          existing.close = candle.close;
-        } else {
-          groups.set(bucket, { ...candle, time: bucket });
-        }
-      }
-      return [...groups.values()].sort((a, b) => a.time - b.time);
-    }
-
-    async function fetchCoinbaseCandles(pair, tf, startMs, endMs, maxCandles) {
-      const products = {
-        ETHUSDT: 'ETH-USD',
-        XRPUSDT: 'XRP-USD',
-        BTCUSDT: 'BTC-USD',
-        SOLUSDT: 'SOL-USD',
-        BNBUSDT: 'BNB-USD',
-        EURUSDT: 'EUR-USD',
-        PAXGUSDT: 'PAXG-USD'
-      };
-      const product = products[pair];
-      if (!product) throw new Error('No Coinbase USD market is mapped for this pair.');
-      const granularitySeconds = { '5m': 300, '15m': 900, '1h': 3600, '4h': 3600, '1d': 86400 }[tf];
-      if (!granularitySeconds) throw new Error('This timeframe is not supported by the Coinbase fallback.');
-
-      const intervalMs = granularitySeconds * 1000;
-      const candlesByTime = new Map();
-      let nextStart = Math.floor(startMs / intervalMs) * intervalMs;
-      let requestCount = 0;
-      while (nextStart <= endMs && candlesByTime.size < maxCandles && requestCount < 20) {
-        const pageEnd = Math.min(endMs, nextStart + intervalMs * 299);
-        const url = new URL(
-          `https://api.exchange.coinbase.com/products/${encodeURIComponent(product)}/candles`
-        );
-        url.searchParams.set('granularity', String(granularitySeconds));
-        url.searchParams.set('start', new Date(nextStart).toISOString());
-        url.searchParams.set('end', new Date(pageEnd).toISOString());
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`Coinbase returned HTTP ${response.status}`);
-        const rows = await response.json();
-        if (!Array.isArray(rows) || !rows.length) break;
-
-        const pageCandles = rows.flatMap(row => {
-          if (!Array.isArray(row) || row.length < 5) return [];
-          const [time, low, high, open, close] = row.slice(0, 5).map(Number);
-          if (![time, low, high, open, close].every(Number.isFinite)) return [];
-          const timeMs = time * 1000;
-          if (timeMs < startMs || timeMs > endMs) return [];
-          return [{ time, open, high, low, close }];
-        }).sort((a, b) => a.time - b.time);
-
-        for (const candle of pageCandles) candlesByTime.set(candle.time, candle);
-        const lastTime = pageCandles.length ? pageCandles[pageCandles.length - 1].time : NaN;
-        if (!Number.isFinite(lastTime) || rows.length < 300) break;
-        const newStart = (lastTime + granularitySeconds) * 1000;
-        if (newStart <= nextStart) break;
-        nextStart = newStart;
-        requestCount++;
-        setStatus(`Downloaded ${candlesByTime.size} Coinbase candles so far...`);
-      }
-
-      const candles = [...candlesByTime.values()].sort((a, b) => a.time - b.time);
-      return (tf === '4h' ? aggregateFourHourCandles(candles) : candles).slice(0, maxCandles);
     }
 
     async function fetchCryptoCompareCandles(pair, tf, startMs, endMs, maxCandles) {
@@ -636,48 +534,58 @@
       return [...candlesByTime.values()].sort((a, b) => a.time - b.time).slice(0, maxCandles);
     }
 
-    async function readBinanceZipCsv(buffer) {
-      const bytes = new Uint8Array(buffer);
-      const view = new DataView(buffer);
-      const minSearch = Math.max(0, bytes.length - 65557);
-      let endRecord = -1;
-      for (let i = bytes.length - 22; i >= minSearch; i--) {
-        if (view.getUint32(i, true) === 0x06054b50) {
-          endRecord = i;
-          break;
-        }
-      }
-      if (endRecord < 0) throw new Error('ZIP archive directory not found.');
+    async function fetchBybitCandles(pair, tf, startMs, endMs, maxCandles) {
+      const intervalByTimeframe = { '5m': '5', '15m': '15', '1h': '60', '4h': '240', '1d': 'D' };
+      const secondsByTimeframe = { '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 };
+      const interval = intervalByTimeframe[tf];
+      const intervalSeconds = secondsByTimeframe[tf];
+      if (!interval || !intervalSeconds) throw new Error('Unsupported Bybit timeframe.');
 
-      let entryOffset = view.getUint32(endRecord + 16, true);
-      const entryCount = view.getUint16(endRecord + 10, true);
-      const decoder = new TextDecoder();
-      for (let i = 0; i < entryCount; i++) {
-        if (view.getUint32(entryOffset, true) !== 0x02014b50) break;
-        const method = view.getUint16(entryOffset + 10, true);
-        const compressedSize = view.getUint32(entryOffset + 20, true);
-        const fileNameLength = view.getUint16(entryOffset + 28, true);
-        const extraLength = view.getUint16(entryOffset + 30, true);
-        const commentLength = view.getUint16(entryOffset + 32, true);
-        const localOffset = view.getUint32(entryOffset + 42, true);
-        const fileName = decoder.decode(bytes.subarray(entryOffset + 46, entryOffset + 46 + fileNameLength));
-        if (fileName.toLowerCase().endsWith('.csv')) {
-          const localNameLength = view.getUint16(localOffset + 26, true);
-          const localExtraLength = view.getUint16(localOffset + 28, true);
-          const dataOffset = localOffset + 30 + localNameLength + localExtraLength;
-          const compressed = bytes.subarray(dataOffset, dataOffset + compressedSize);
-          if (method === 0) return decoder.decode(compressed);
-          if (method !== 8 || typeof DecompressionStream === 'undefined') {
-            throw new Error('This browser cannot unpack the ZIP. Extract the CSV and import it instead.');
-          }
-          const stream = new Blob([compressed])
-            .stream()
-            .pipeThrough(new DecompressionStream('deflate-raw'));
-          return decoder.decode(await new Response(stream).arrayBuffer());
+      const candlesByTime = new Map();
+      const intervalMs = intervalSeconds * 1000;
+      let cursor = Math.floor(startMs / intervalMs) * intervalMs;
+      let requests = 0;
+      while (cursor <= endMs && candlesByTime.size < maxCandles && requests < 20) {
+        const remainingCount = Math.ceil((endMs - cursor) / intervalMs) + 1;
+        const limit = Math.min(1000, maxCandles - candlesByTime.size, remainingCount);
+        const pageEnd = Math.min(endMs, cursor + intervalMs * (limit - 1));
+        const url = new URL('https://api.bybit.com/v5/market/kline');
+        url.searchParams.set('category', 'spot');
+        url.searchParams.set('symbol', pair);
+        url.searchParams.set('interval', interval);
+        url.searchParams.set('start', String(cursor));
+        url.searchParams.set('end', String(pageEnd));
+        url.searchParams.set('limit', String(limit));
+
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`Bybit returned HTTP ${response.status}`);
+        const payload = await response.json();
+        if (payload.retCode !== 0) {
+          throw new Error(payload.retMsg || 'Bybit returned an unsuccessful response.');
         }
-        entryOffset += 46 + fileNameLength + extraLength + commentLength;
+        const rows = payload.result && payload.result.list;
+        if (!Array.isArray(rows) || !rows.length) break;
+
+        const pageCandles = rows.flatMap(row => {
+          if (!Array.isArray(row) || row.length < 5) return [];
+          const [timeMs, open, high, low, close] = row.slice(0, 5).map(Number);
+          if (![timeMs, open, high, low, close].every(Number.isFinite)) return [];
+          const time = Math.floor(timeMs / 1000);
+          if (timeMs < startMs || timeMs > endMs) return [];
+          return [{ time, open, high, low, close }];
+        }).sort((a, b) => a.time - b.time);
+
+        for (const candle of pageCandles) candlesByTime.set(candle.time, candle);
+        const lastTime = pageCandles.length ? pageCandles[pageCandles.length - 1].time : NaN;
+        if (!Number.isFinite(lastTime) || rows.length < limit) break;
+        const nextCursor = (lastTime + intervalSeconds) * 1000;
+        if (nextCursor <= cursor) break;
+        cursor = nextCursor;
+        requests++;
+        setStatus(`Downloaded ${candlesByTime.size} Bybit candles so far...`);
       }
-      throw new Error('No CSV file found inside the ZIP archive.');
+
+      return [...candlesByTime.values()].sort((a, b) => a.time - b.time).slice(0, maxCandles);
     }
 
     function useCandles(candles, pair, tf, start, source) {
@@ -699,108 +607,11 @@
       setStatus(`Loaded ${allCandles.length} candles from ${source} (${start} to ${actualTo}).${cacheWarning}`);
     }
 
-    function selectedTimeRange() {
-      const start = document.getElementById('start-date').value;
-      const endInput = document.getElementById('end-date').value;
-      const startMs = Date.parse(start + 'T00:00:00Z');
-      const endMs = endInput ? Date.parse(endInput + 'T23:59:59Z') : Date.now();
-      if (!start || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
-        throw new Error('Choose a valid start and end date before importing.');
-      }
-      return { start, startMs, endMs };
-    }
-
-    async function importCandleFile() {
-      const input = document.getElementById('candle-file');
-      const file = input.files && input.files[0];
-      if (!file) return;
-      try {
-        const { start, startMs, endMs } = selectedTimeRange();
-        const isZip = file.name.toLowerCase().endsWith('.zip');
-        const csvText = isZip ? await readBinanceZipCsv(await file.arrayBuffer()) : await file.text();
-        const candles = parseBinanceKlineCsv(csvText)
-          .filter(c => c.time * 1000 >= startMs && c.time * 1000 <= endMs)
-          .sort((a, b) => a.time - b.time)
-          .slice(0, 5000);
-        if (!candles.length) {
-          throw new Error('No candles in that file match the selected pair, timeframe, and dates.');
-        }
-        useCandles(candles, document.getElementById('pair').value,
-          document.getElementById('tf').value, start, `imported ${file.name}`);
-      } catch (e) {
-        setStatus(`Could not import candle file: ${e.message}`);
-      } finally {
-        input.value = '';
-      }
-    }
-
-    async function fetchBinanceArchiveCandles(pair, tf, startMs, endMs, maxCandles) {
-      const result = [];
-      const startDate = new Date(startMs);
-      const now = new Date();
-      let month = new Date(Date.UTC(startDate.getUTCFullYear(), startDate.getUTCMonth(), 1));
-      let monthCount = 0;
-
-      while (month.getTime() <= endMs && result.length < maxCandles) {
-        if (++monthCount > 120) {
-          throw new Error('Archive fallback is limited to 10 years per download; narrow the date range.');
-        }
-        const year = month.getUTCFullYear();
-        const monthNumber = String(month.getUTCMonth() + 1).padStart(2, '0');
-        const nextMonth = new Date(Date.UTC(year, month.getUTCMonth() + 1, 1));
-        const isCurrentMonth = year === now.getUTCFullYear() && month.getUTCMonth() === now.getUTCMonth();
-        const periodStart = Math.max(startMs, month.getTime());
-        const periodEnd = Math.min(endMs, nextMonth.getTime() - 1);
-        const dates = [];
-
-        if (isCurrentMonth) {
-          const lastCompleteDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - 1;
-          const availableEnd = Math.min(periodEnd, lastCompleteDay);
-          if (availableEnd >= periodStart) {
-            const firstDay = new Date(periodStart).getUTCDate();
-            const lastDay = new Date(availableEnd).getUTCDate();
-            for (let day = firstDay; day <= lastDay; day++) {
-              dates.push(new Date(Date.UTC(year, month.getUTCMonth(), day)));
-            }
-          }
-        } else {
-          dates.push(month);
-        }
-
-        for (const date of dates) {
-          if (result.length >= maxCandles) break;
-          const isDaily = isCurrentMonth;
-          const datePart = isDaily
-            ? `${year}-${monthNumber}-${String(date.getUTCDate()).padStart(2, '0')}`
-            : `${year}-${monthNumber}`;
-          const period = isDaily ? 'daily' : 'monthly';
-          const archiveUrl =
-            `https://data.binance.vision/data/spot/${period}/klines/` +
-            `${encodeURIComponent(pair)}/${encodeURIComponent(tf)}/` +
-            `${encodeURIComponent(pair)}-${encodeURIComponent(tf)}-${datePart}.zip`;
-          setStatus(`Trying Binance historical archive (${datePart})...`);
-          const response = await fetch(archiveUrl);
-          if (response.status === 404) continue;
-          if (!response.ok) throw new Error(`Archive returned HTTP ${response.status}`);
-          const csv = await readBinanceZipCsv(await response.arrayBuffer());
-          const candles = parseBinanceKlineCsv(csv);
-          for (const candle of candles) {
-            const timeMs = candle.time * 1000;
-            if (timeMs >= startMs && timeMs <= endMs) result.push(candle);
-          }
-        }
-        month = nextMonth;
-      }
-
-      return result.sort((a, b) => a.time - b.time).slice(0, maxCandles);
-    }
-
     async function fetchChartData() {
       const pair = document.getElementById('pair').value;
       const tf = document.getElementById('tf').value;
       const start = document.getElementById('start-date').value;
       const endInput = document.getElementById('end-date').value;
-      const proxyInput = document.getElementById('proxy-url').value.trim();
 
       if (!start) { setStatus('Please choose a start date.'); return; }
       const startMs = Date.parse(start + 'T00:00:00Z');
@@ -813,137 +624,33 @@
       }
 
       saveState();
-      setStatus(`Downloading ${pair} (${tf}) from Binance...`);
+      const MAX_CANDLES = 5000;
+      setStatus(`Downloading ${pair} (${tf}) from CryptoCompare...`);
+      let parsed = [];
+      let cryptoCompareFailure = null;
+      let source = 'CryptoCompare public market data';
+      try {
+        parsed = await fetchCryptoCompareCandles(pair, tf, startMs, endMs, MAX_CANDLES);
+      } catch (e) {
+        cryptoCompareFailure = e;
+      }
 
-      let proxyBaseUrl = null;
-      if (proxyInput) {
+      if (!parsed.length) {
+        setStatus('CryptoCompare did not return candles. Trying Bybit public market data...');
+        let bybitFailure = null;
         try {
-          const parsedProxyUrl = new URL(proxyInput);
-          if (parsedProxyUrl.protocol !== 'https:' || parsedProxyUrl.pathname !== '/' ||
-              parsedProxyUrl.search || parsedProxyUrl.hash || parsedProxyUrl.username ||
-              parsedProxyUrl.password) {
-            throw new Error('Use the Worker HTTPS origin only, e.g. https://your-worker.workers.dev');
-          }
-          proxyBaseUrl = parsedProxyUrl.origin;
+          parsed = await fetchBybitCandles(pair, tf, startMs, endMs, MAX_CANDLES);
+          if (parsed.length) source = 'Bybit public market data';
         } catch (e) {
-          setStatus(`Invalid Worker URL. ${e.message}`);
+          bybitFailure = e;
+        }
+        if (!parsed.length) {
+          setStatus(`CryptoCompare failed (${cryptoCompareFailure ? cryptoCompareFailure.message : 'no matching candles'}); Bybit failed (${bybitFailure ? bybitFailure.message : 'no matching candles'}).`);
           return;
         }
       }
-
-      const MAX_CANDLES = 5000;
-      let nextStart = startMs;
-      const collected = [];
-      const endpoints = [
-        ...(proxyBaseUrl ? [{ name: 'Worker proxy', baseUrl: proxyBaseUrl }] : []),
-        { name: 'Binance API', baseUrl: 'https://api.binance.com' },
-        { name: 'Binance API 1', baseUrl: 'https://api1.binance.com' },
-        { name: 'Binance API 2', baseUrl: 'https://api2.binance.com' },
-        { name: 'Binance API 3', baseUrl: 'https://api3.binance.com' },
-        { name: 'Binance API 4', baseUrl: 'https://api4.binance.com' },
-        { name: 'Binance data API', baseUrl: 'https://data-api.binance.vision' }
-      ];
-
-      let apiFailure = null;
-      try {
-        while (nextStart < endMs && collected.length < MAX_CANDLES) {
-          let rows = null;
-          let lastError = null;
-          for (const endpoint of endpoints) {
-            const url = new URL(endpoint.baseUrl);
-            url.searchParams.set('symbol', pair);
-            url.searchParams.set('interval', tf);
-            url.searchParams.set('startTime', String(nextStart));
-            url.searchParams.set('endTime', String(endMs));
-            url.searchParams.set('limit', '1000');
-            try {
-              const res = await fetch(url);
-              if (!res.ok) throw new Error(`${endpoint.name} returned HTTP ${res.status}`);
-              rows = await res.json();
-              lastError = null;
-              break;
-            } catch (e) {
-              lastError = e;
-            }
-          }
-          if (lastError) throw new Error(`${endpoints.length} API hosts could not be reached.`);
-          if (!Array.isArray(rows) || rows.length === 0) break;
-
-          for (const r of rows) {
-            if (!Array.isArray(r) || r.length < 5) continue;
-            collected.push({
-              time: Math.floor(Number(r[0]) / 1000),
-              open: Number(r[1]),
-              high: Number(r[2]),
-              low: Number(r[3]),
-              close: Number(r[4])
-            });
-          }
-
-          const lastOpenTime = Number(rows[rows.length - 1][0]);
-          if (rows.length < 1000 || !Number.isFinite(lastOpenTime) || lastOpenTime >= endMs) break;
-          const newNextStart = lastOpenTime + 1;
-          if (newNextStart <= nextStart) break;
-          nextStart = newNextStart;
-          setStatus(`Downloaded ${collected.length} candles so far...`);
-        }
-      } catch (e) {
-        apiFailure = e;
-      }
-
-      const seen = new Set();
-      let parsed = (apiFailure ? [] : collected)
-        .filter(c => {
-          if (seen.has(c.time)) return false;
-          seen.add(c.time);
-          return Number.isFinite(c.time) && Number.isFinite(c.open) &&
-            Number.isFinite(c.high) && Number.isFinite(c.low) &&
-            Number.isFinite(c.close);
-        })
-        .sort((a, b) => a.time - b.time);
-      let source = 'Binance API';
-
       if (!parsed.length) {
-        setStatus('Binance is unreachable. Trying Coinbase public market data...');
-        let coinbaseFailure = null;
-        try {
-          parsed = await fetchCoinbaseCandles(pair, tf, startMs, endMs, MAX_CANDLES);
-        } catch (e) {
-          coinbaseFailure = e;
-        }
-        if (parsed.length) {
-          source = 'Coinbase public USD market';
-        } else {
-          setStatus('Coinbase returned no candles. Trying CryptoCompare public data...');
-          let cryptoCompareFailure = null;
-          try {
-            parsed = await fetchCryptoCompareCandles(pair, tf, startMs, endMs, MAX_CANDLES);
-          } catch (e) {
-            cryptoCompareFailure = e;
-          }
-          if (parsed.length) {
-            source = 'CryptoCompare public USD market';
-          } else {
-            setStatus('CryptoCompare returned no candles. Trying Binance historical archives...');
-            try {
-              parsed = await fetchBinanceArchiveCandles(pair, tf, startMs, endMs, MAX_CANDLES);
-              source = 'Binance historical archive';
-            } catch (e) {
-              const apiMessage = apiFailure ? 'Binance API hosts were unreachable. ' : 'Binance API returned no candles. ';
-              const coinbaseMessage = coinbaseFailure
-                ? `Coinbase failed (${coinbaseFailure.message}). `
-                : 'Coinbase returned no matching candles. ';
-              const cryptoMessage = cryptoCompareFailure
-                ? `CryptoCompare failed (${cryptoCompareFailure.message}). `
-                : 'CryptoCompare returned no matching candles. ';
-              setStatus(`${apiMessage}${coinbaseMessage}${cryptoMessage}Archive failed (${e.message}).`);
-              return;
-            }
-          }
-        }
-      }
-      if (!parsed.length) {
-        setStatus('No matching candles found. Check the pair and dates, or import a Binance ZIP/CSV file.');
+        setStatus('No matching candles found for this pair and date range.');
         return;
       }
       useCandles(parsed, pair, tf, start, source);

@@ -1,6 +1,0 @@
-name = "bktxt-binance-proxy"
-main = "worker/index.mjs"
-compatibility_date = "2027-01-01"
-
-[vars]
-APP_ORIGIN = "https://ezehchi1.github.io"
