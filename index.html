@@ -187,7 +187,7 @@
         <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
         <button class="btn btn-slate" style="width:auto;padding:10px 12px;" onclick="clearEndDate()">Clear End</button>
       </div>
-      <div class="small">No API keys or extra setup. The app tries public CryptoCompare, Bybit, OKX, and Gate.io candle endpoints. Up to 5,000 candles are cached for replay.</div>
+      <div class="small">No API keys or extra setup. The app tries CryptoCompare, Bybit, OKX, and Gate.io directly, then retries through public CORS relays if direct access fails. Relays may rate-limit requests. Up to 5,000 candles are cached for replay.</div>
     </div>
 
     <div class="card">
@@ -391,6 +391,33 @@
     let lineRefs = {};
 
     function setStatus(msg) { document.getElementById('status').textContent = msg; }
+    async function fetchWithPublicRelays(url) {
+      const attempts = [
+        ['direct', url],
+        ['AllOrigins', (() => {
+          const relay = new URL('https://api.allorigins.win/raw');
+          relay.searchParams.set('url', url.toString());
+          return relay;
+        })()],
+        ['CORS proxy', (() => {
+          const relay = new URL('https://corsproxy.io/');
+          relay.searchParams.set('url', url.toString());
+          return relay;
+        })()]
+      ];
+      const failures = [];
+      for (const [name, requestUrl] of attempts) {
+        try {
+          const response = await fetch(requestUrl);
+          if (response.ok) return response;
+          failures.push(`${name} returned HTTP ${response.status}`);
+        } catch (error) {
+          failures.push(`${name} failed (${error.message})`);
+        }
+        if (name === 'direct') setStatus('Direct market-data access failed. Trying public relays...');
+      }
+      throw new Error(failures.join('; '));
+    }
     function showTab(id) {
       ['trade', 'setup', 'lines', 'hist'].forEach(t => {
         document.getElementById('p-' + t).classList.toggle('hidden', t !== id);
@@ -496,7 +523,7 @@
         url.searchParams.set('toTs', String(pageEnd));
         if (settings.aggregate > 1) url.searchParams.set('aggregate', String(settings.aggregate));
 
-        const response = await fetch(url);
+        const response = await fetchWithPublicRelays(url);
         if (!response.ok) throw new Error(`CryptoCompare returned HTTP ${response.status}`);
         const result = await response.json();
         const rows = result && result.Data && result.Data.Data;
@@ -557,7 +584,7 @@
         url.searchParams.set('end', String(pageEnd));
         url.searchParams.set('limit', String(limit));
 
-        const response = await fetch(url);
+        const response = await fetchWithPublicRelays(url);
         if (!response.ok) throw new Error(`Bybit returned HTTP ${response.status}`);
         const payload = await response.json();
         if (payload.retCode !== 0) {
@@ -608,7 +635,7 @@
         url.searchParams.set('after', String(cursor));
         url.searchParams.set('limit', String(limit));
 
-        const response = await fetch(url);
+        const response = await fetchWithPublicRelays(url);
         if (!response.ok) throw new Error(`OKX returned HTTP ${response.status}`);
         const payload = await response.json();
         if (payload.code !== '0') throw new Error(payload.msg || 'OKX returned an unsuccessful response.');
@@ -659,7 +686,7 @@
         url.searchParams.set('to', String(pageEnd));
         url.searchParams.set('limit', String(limit));
 
-        const response = await fetch(url);
+        const response = await fetchWithPublicRelays(url);
         if (!response.ok) throw new Error(`Gate.io returned HTTP ${response.status}`);
         const rows = await response.json();
         if (!Array.isArray(rows) || !rows.length) break;
