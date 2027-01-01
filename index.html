@@ -199,7 +199,7 @@
           <input type="file" id="candle-file" accept=".zip,.csv,text/csv,application/zip" onchange="importCandleFile()" />
         </div>
       </div>
-      <div class="small">No API key needed. If Binance is unreachable, the app tries Coinbase's public USD markets. Coinbase prices may differ slightly from Binance USDT prices.</div>
+      <div class="small">No API key needed. If Binance is unreachable, the app tries Coinbase and CryptoCompare public USD markets. Prices may differ slightly from Binance USDT.</div>
       <div class="small">If both networks are blocked, import a Binance ZIP/CSV file. Up to 5,000 candles are cached for replay.</div>
     </div>
 
@@ -560,6 +560,82 @@
       return (tf === '4h' ? aggregateFourHourCandles(candles) : candles).slice(0, maxCandles);
     }
 
+    async function fetchCryptoCompareCandles(pair, tf, startMs, endMs, maxCandles) {
+      const symbols = {
+        ETHUSDT: 'ETH',
+        XRPUSDT: 'XRP',
+        BTCUSDT: 'BTC',
+        SOLUSDT: 'SOL',
+        BNBUSDT: 'BNB',
+        EURUSDT: 'EUR',
+        PAXGUSDT: 'PAXG'
+      };
+      const symbol = symbols[pair];
+      if (!symbol) throw new Error('No CryptoCompare market is mapped for this pair.');
+
+      const settings = {
+        '5m': { endpoint: 'histominute', aggregate: 5, seconds: 300 },
+        '15m': { endpoint: 'histominute', aggregate: 15, seconds: 900 },
+        '1h': { endpoint: 'histohour', aggregate: 1, seconds: 3600 },
+        '4h': { endpoint: 'histohour', aggregate: 4, seconds: 14400 },
+        '1d': { endpoint: 'histoday', aggregate: 1, seconds: 86400 }
+      }[tf];
+      if (!settings) throw new Error('This timeframe is not supported by the CryptoCompare fallback.');
+
+      const startSeconds = Math.floor(startMs / 1000);
+      const endSeconds = Math.floor(endMs / 1000);
+      const candlesByTime = new Map();
+      let cursor = startSeconds;
+      let requests = 0;
+      while (cursor <= endSeconds && candlesByTime.size < maxCandles && requests < 20) {
+        const remainingCount = Math.ceil((endSeconds - cursor) / settings.seconds) + 1;
+        const limit = Math.min(maxCandles - candlesByTime.size, remainingCount, 2000);
+        const pageEnd = Math.min(endSeconds, cursor + settings.seconds * (limit - 1));
+        const url = new URL(`https://min-api.cryptocompare.com/data/v2/${settings.endpoint}`);
+        url.searchParams.set('fsym', symbol);
+        url.searchParams.set('tsym', 'USD');
+        url.searchParams.set('limit', String(limit));
+        url.searchParams.set('toTs', String(pageEnd));
+        if (settings.aggregate > 1) url.searchParams.set('aggregate', String(settings.aggregate));
+
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`CryptoCompare returned HTTP ${response.status}`);
+        const result = await response.json();
+        const rows = result && result.Data && result.Data.Data;
+        if (!Array.isArray(rows)) {
+          throw new Error(result && result.Message ? result.Message : 'Invalid candle response.');
+        }
+
+        const pageCandles = rows.flatMap(row => {
+          if (!row || !Number.isFinite(Number(row.time))) return [];
+          const time = Number(row.time);
+          if (time < startSeconds || time > endSeconds) return [];
+          const candle = {
+            time,
+            open: Number(row.open),
+            high: Number(row.high),
+            low: Number(row.low),
+            close: Number(row.close)
+          };
+          return [candle].filter(c =>
+            Number.isFinite(c.open) && Number.isFinite(c.high) &&
+            Number.isFinite(c.low) && Number.isFinite(c.close)
+          );
+        }).sort((a, b) => a.time - b.time);
+
+        for (const candle of pageCandles) candlesByTime.set(candle.time, candle);
+        const lastTime = pageCandles.length ? pageCandles[pageCandles.length - 1].time : NaN;
+        if (!Number.isFinite(lastTime) || rows.length < limit) break;
+        const newCursor = lastTime + settings.seconds;
+        if (newCursor <= cursor) break;
+        cursor = newCursor;
+        requests++;
+        setStatus(`Downloaded ${candlesByTime.size} CryptoCompare candles so far...`);
+      }
+
+      return [...candlesByTime.values()].sort((a, b) => a.time - b.time).slice(0, maxCandles);
+    }
+
     async function readBinanceZipCsv(buffer) {
       const bytes = new Uint8Array(buffer);
       const view = new DataView(buffer);
@@ -838,17 +914,31 @@
         if (parsed.length) {
           source = 'Coinbase public USD market';
         } else {
-          setStatus('Coinbase did not return candles. Trying Binance historical archives...');
+          setStatus('Coinbase returned no candles. Trying CryptoCompare public data...');
+          let cryptoCompareFailure = null;
           try {
-            parsed = await fetchBinanceArchiveCandles(pair, tf, startMs, endMs, MAX_CANDLES);
-            source = 'Binance historical archive';
+            parsed = await fetchCryptoCompareCandles(pair, tf, startMs, endMs, MAX_CANDLES);
           } catch (e) {
-            const apiMessage = apiFailure ? 'Binance API hosts were unreachable. ' : 'Binance API returned no candles. ';
-            const coinbaseMessage = coinbaseFailure
-              ? `Coinbase failed (${coinbaseFailure.message}). `
-              : 'Coinbase returned no matching candles. ';
-            setStatus(`${apiMessage}${coinbaseMessage}Archive failed (${e.message}). The public networks may be blocked.`);
-            return;
+            cryptoCompareFailure = e;
+          }
+          if (parsed.length) {
+            source = 'CryptoCompare public USD market';
+          } else {
+            setStatus('CryptoCompare returned no candles. Trying Binance historical archives...');
+            try {
+              parsed = await fetchBinanceArchiveCandles(pair, tf, startMs, endMs, MAX_CANDLES);
+              source = 'Binance historical archive';
+            } catch (e) {
+              const apiMessage = apiFailure ? 'Binance API hosts were unreachable. ' : 'Binance API returned no candles. ';
+              const coinbaseMessage = coinbaseFailure
+                ? `Coinbase failed (${coinbaseFailure.message}). `
+                : 'Coinbase returned no matching candles. ';
+              const cryptoMessage = cryptoCompareFailure
+                ? `CryptoCompare failed (${cryptoCompareFailure.message}). `
+                : 'CryptoCompare returned no matching candles. ';
+              setStatus(`${apiMessage}${coinbaseMessage}${cryptoMessage}Archive failed (${e.message}).`);
+              return;
+            }
           }
         }
       }

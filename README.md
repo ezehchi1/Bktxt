@@ -22,7 +22,7 @@ in **Setup**; the file is filtered by the selected pair, timeframe, and dates.
 Monthly archives use
 `/data/spot/monthly/klines/<SYMBOL>/<INTERVAL>/<SYMBOL>-<INTERVAL>-YYYY-MM.zip`.
 
-If Binance's API is unreachable, the app also tries Coinbase's public
-unauthenticated candle API for mapped USD markets. `4h` candles are aggregated
-from hourly Coinbase candles. Since these are USD markets, prices can differ
-slightly from the selected Binance USDT pair.
+If Binance's API is unreachable, the app tries Coinbase and CryptoCompare
+public unauthenticated candle APIs for mapped USD markets. `4h` candles are
+aggregated from hourly Coinbase candles. Since these are USD markets, prices
+can differ slightly from the selected Binance USDT pair.
