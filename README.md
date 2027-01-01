@@ -14,3 +14,10 @@ same-origin CORS proxy:
 The Worker only forwards validated public kline requests to Binance. Its
 allowed browser origin is set in `wrangler.toml`; update `APP_ORIGIN` if the
 Pages site uses a different domain. The Worker URL is saved in browser storage.
+
+The app also falls back to Binance's public historical ZIP archive. If that
+host is blocked too, download the matching ZIP/CSV from
+`https://data.binance.vision/` using another connection/device and import it
+in **Setup**; the file is filtered by the selected pair, timeframe, and dates.
+Monthly archives use
+`/data/spot/monthly/klines/<SYMBOL>/<INTERVAL>/<SYMBOL>-<INTERVAL>-YYYY-MM.zip`.
