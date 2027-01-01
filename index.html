@@ -187,7 +187,12 @@
         <button class="btn btn-blue" onclick="fetchChartData()">Download & Cache Chart Data</button>
         <button class="btn btn-slate" style="width:auto;padding:10px 12px;" onclick="clearEndDate()">Clear End</button>
       </div>
-      <div class="small">No API key or proxy setup needed. The app tries CryptoCompare, then Bybit public market data. Up to 5,000 candles are cached for replay.</div>
+      <label for="chart-relay-url">Market-data relay URL (optional)</label>
+      <div class="row">
+        <input type="url" id="chart-relay-url" placeholder="https://your-worker.workers.dev" />
+        <button class="btn btn-slate" style="width:auto;padding:8px 14px;" onclick="saveChartRelayUrl()">Save</button>
+      </div>
+      <div class="small">A relay can fetch candles when your network blocks provider connections. See README for one-time setup. Leave blank to try direct CryptoCompare and Bybit requests. Up to 5,000 candles are cached for replay.</div>
     </div>
 
     <div class="card">
@@ -391,6 +396,40 @@
     let lineRefs = {};
 
     function setStatus(msg) { document.getElementById('status').textContent = msg; }
+    function getChartRelayUrl() {
+      try {
+        return localStorage.getItem('fxbt_chart_relay_url') || '';
+      } catch {
+        return '';
+      }
+    }
+    function saveChartRelayUrl() {
+      const input = document.getElementById('chart-relay-url');
+      const value = input.value.trim();
+      if (value) {
+        let url;
+        try {
+          url = new URL(value);
+        } catch {
+          setStatus('Enter a valid HTTPS market-data relay URL.');
+          return;
+        }
+        if (url.protocol !== 'https:' || url.username || url.password ||
+            url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
+          setStatus('The relay URL must be an HTTPS origin without a path, query, or credentials.');
+          return;
+        }
+      }
+      try {
+        if (value) localStorage.setItem('fxbt_chart_relay_url', new URL(value).origin);
+        else localStorage.removeItem('fxbt_chart_relay_url');
+      } catch {
+        setStatus('Could not save the relay URL in browser storage.');
+        return;
+      }
+      input.value = getChartRelayUrl();
+      setStatus(value ? 'Market-data relay URL saved on this device.' : 'Market-data relay URL cleared.');
+    }
     function showTab(id) {
       ['trade', 'setup', 'lines', 'hist'].forEach(t => {
         document.getElementById('p-' + t).classList.toggle('hidden', t !== id);
@@ -421,6 +460,7 @@
     function loadState() {
       let raw = null;
       let cached = null;
+      document.getElementById('chart-relay-url').value = getChartRelayUrl();
       try { raw = localStorage.getItem('fxbt_bn_state'); } catch {}
       if (raw) {
         try {
@@ -489,7 +529,11 @@
         const remainingCount = Math.ceil((endSeconds - cursor) / settings.seconds) + 1;
         const limit = Math.min(maxCandles - candlesByTime.size, remainingCount, 2000);
         const pageEnd = Math.min(endSeconds, cursor + settings.seconds * (limit - 1));
-        const url = new URL(`https://min-api.cryptocompare.com/data/v2/${settings.endpoint}`);
+        const relayUrl = getChartRelayUrl();
+        const url = relayUrl
+          ? new URL('/cryptocompare', relayUrl)
+          : new URL(`https://min-api.cryptocompare.com/data/v2/${settings.endpoint}`);
+        if (relayUrl) url.searchParams.set('endpoint', settings.endpoint);
         url.searchParams.set('fsym', symbol);
         url.searchParams.set('tsym', 'USD');
         url.searchParams.set('limit', String(limit));
@@ -549,7 +593,10 @@
         const remainingCount = Math.ceil((endMs - cursor) / intervalMs) + 1;
         const limit = Math.min(1000, maxCandles - candlesByTime.size, remainingCount);
         const pageEnd = Math.min(endMs, cursor + intervalMs * (limit - 1));
-        const url = new URL('https://api.bybit.com/v5/market/kline');
+        const relayUrl = getChartRelayUrl();
+        const url = relayUrl
+          ? new URL('/bybit', relayUrl)
+          : new URL('https://api.bybit.com/v5/market/kline');
         url.searchParams.set('category', 'spot');
         url.searchParams.set('symbol', pair);
         url.searchParams.set('interval', interval);
@@ -625,10 +672,11 @@
 
       saveState();
       const MAX_CANDLES = 5000;
-      setStatus(`Downloading ${pair} (${tf}) from CryptoCompare...`);
+      const relayUrl = getChartRelayUrl();
+      setStatus(`Downloading ${pair} (${tf}) from CryptoCompare${relayUrl ? ' via relay' : ''}...`);
       let parsed = [];
       let cryptoCompareFailure = null;
-      let source = 'CryptoCompare public market data';
+      let source = relayUrl ? 'CryptoCompare via relay' : 'CryptoCompare public market data';
       try {
         parsed = await fetchCryptoCompareCandles(pair, tf, startMs, endMs, MAX_CANDLES);
       } catch (e) {
@@ -640,7 +688,7 @@
         let bybitFailure = null;
         try {
           parsed = await fetchBybitCandles(pair, tf, startMs, endMs, MAX_CANDLES);
-          if (parsed.length) source = 'Bybit public market data';
+          if (parsed.length) source = relayUrl ? 'Bybit via relay' : 'Bybit public market data';
         } catch (e) {
           bybitFailure = e;
         }

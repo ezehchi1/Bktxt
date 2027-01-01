@@ -1,0 +1,6 @@
+name = "bktxt-market-data-relay"
+main = "worker/index.mjs"
+compatibility_date = "2024-06-01"
+
+[vars]
+APP_ORIGIN = "https://ezehchi1.github.io"
